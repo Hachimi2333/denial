@@ -1,11 +1,10 @@
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/denial-dark.svg">
-    <img alt="Denial-Hachimi2333" src="assets/branding/denial.svg" width="768">
-  </picture>
+  <img src="assets/branding/readme-logo.webp" alt="Denial Logo" width="64" height="64" align="absmiddle">&nbsp;&nbsp;Denial
 </h1>
 
-<p align="center"><strong><a href="https://github.com/denialwm/denial">Denial</a> 的个人定制分支 —— 面向日常自用的 Wayland 合成器与桌面环境（<code>Denial-Hachimi2333</code>）。</strong></p>
+<p align="center">
+  <strong><a href="https://github.com/denialwm/denial">Denial</a> 的类 Windows 堆叠桌面分支 —— 基于 Flutter 原生渲染的 Wayland 合成器与桌面环境。</strong>
+</p>
 
 <p align="center">
   <a href="https://github.com/Hachimi2333/denial/tree/custom"><img alt="默认分支：custom" src="https://img.shields.io/badge/branch-custom-8b5cf6?style=flat-square"></a>
@@ -13,53 +12,41 @@
   <a href="LICENSE"><img alt="许可证：GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square"></a>
 </p>
 
-<p align="center"><a href="README.md" lang="en">English</a> | <strong>简体中文</strong></p>
-
 <p align="center">
-  <a href="#与上游的差异">与上游的差异</a> ·
-  <a href="#分支与目录结构">分支与目录结构</a> ·
-  <a href="#ubuntu-快速构建与开发">快速开始</a> ·
-  <a href="docs/CUSTOM_FORK.md">Fork 技术参考</a> ·
-  <a href="docs/README.md">上游文档</a>
+  <a href="README.md" lang="en">English</a> | <strong>简体中文</strong>
 </p>
 
-## 关于本 Fork
+## 简介
 
-本仓库是 [Denial](https://github.com/denialwm/denial)（由 Doctor Logix 创建的 Flutter 原生 Wayland 合成器）的个人定制分支。
-创建本分支的目的是在方便跟进上游更新的前提下，修复日常使用中遇到的 Bug，并将桌面交互和细节逐步改造成最顺手的样子。
+本仓库是 [Denial](https://github.com/denialwm/denial)（由 Doctor Logix 创建的 Rust/Smithay Wayland 合成器，搭配嵌入式 Flutter 桌面外壳与 GPUI 系统应用）的个人定制分支。
 
-项目延续 [GPL-3.0-or-later](LICENSE) 开源许可证，核心架构与原创成果归上游 Denial 项目所有。
+上游 Denial 更偏向平铺与滚动布局工作流；本分支的开发方向是将其打磨为默认**类 Windows 风格的堆叠桌面环境**——在完整保留 Denial 原生毛玻璃视觉语言、流畅动效与上游同步能力的前提下，补齐传统浮动窗口交互体验并修复日常使用中的窗口 Bug。
 
-## 与上游的差异
+## 相对上游的改动
 
-### 工程与工作流改动
+### 桌面体验与窗口管理
 
-- **登录器会话名称**：在 GDM3 等显示管理器中注册为 **`Denial-Hachimi2333`**，同时保留 `DesktopNames=Denial` 以完整兼容 portal 与自启动机制。
-- **单仓管理 `vendor/` 子项目**：通过压缩的 `git subtree` 将 `denial-apps`（设置、欢迎页、Polkit 代理、插件管理器）与 `gpui-touch` 直接纳入仓内 `vendor/` 目录，无需额外 fork 多个仓库即可一站式修改与提交。
-- **复用官方预编译魔改 Flutter Engine**：通过 `packages.denialwm.org` 签名源直接验签复用 `denial-flutter-engine` 与 `denial-plugin-manager` 中的预编译引擎及构建工具套件，无需下载 `depot_tools` 或从源码编译 40 GB+ 的 C++ 引擎。
-- **面向自举开发的本地 `.deb` 工具（[`tools/denial-custom`](tools/denial-custom)）**：支持增量编译、`zstd` 极速打包（约 1–2 秒）、`dpkg`/`apt` 原子替换升级、历史 `.deb` 留存秒级回滚，以及改 Flutter Shell 后 `SIGUSR1` 不注销原地热刷新。
+- **默认堆叠工作流**：默认使用堆叠（Stacking）窗口管理，并在 GPUI 设置与欢迎页中隐藏平铺/滚动布局切换及滚动专属选项。
+- **内置底部任务栏与精简顶部监控栏**：通过 `git subtree` 将官方 [`denial_taskbar`](plugins/denial_taskbar) 接入为内置默认底部任务栏（支持在设置中实时切换图标居中/左对齐）；将 [`denial_top_bar`](plugins/denial_top_bar) 精简为可独立开关的顶部监控栏，仅保留媒体播放、GPU 与 CPU 状态，与任务栏零重复。
+- **Aero Snap 贴边/四角分屏与毛玻璃预览**：拖拽窗口至屏幕左右边缘触发半屏分屏、四角触发四分之一分屏、顶部边缘触发最大化，配有 Denial 原生毛玻璃预览与过渡动画。
+- **传统浮动窗口细节完善**：
+  - 默认开启窗口标题栏与零边距最大化（`windowFrames = true`、`maximizePadding = 0`），内置标题栏支持 3 项毛玻璃右键菜单（还原/最大化、最小化、关闭）。
+  - 新打开的浮动窗口采用智能居中级联放置。
+  - 在兼容 Denial 原有快捷键的基础上，补充 `Alt+Tab` / `Alt+Shift+Tab`、`Alt+F4`、`Super+D`（显示桌面）、`Super+I`（打开设置）等常用快捷键并完成配置迁移。
 
-### 桌面功能定制与 Bug 修复记录
+### Bug 修复
 
-> 此处记录相对上游 `main` 的行为改动与修复。
+- **CSD 标题栏与 GTK 三键布局**：正确遵循 `xdg-decoration` 的 `ClientSide` 协商模式，未绑定该协议的 Wayland 客户端默认由客户端自绘标题栏，避免 Firefox、GTK、Electron 等应用出现双重标题栏；通过 `denial-portal` 与 GTK3/GTK4 主题同步统一下发 `:minimize,maximize,close` 三键布局。
+- **最大化/分屏拖出还原尺寸**：直接拖动最大化或 Aero Snap 贴边窗口的标题栏超过 6 px 阈值后，自动按鼠标位置等比还原为正常浮动尺寸（若无更小记录则回退为工作区 75% 尺寸）。
+- **CSD 最大化状态同步与 GTK 4 拖出修复**：修复 Flutter 帧回传相同 `ConfigureWindow` 时意外清除 `xdg_toplevel::State::Maximized` 导致还原按钮状态不同步的问题；拦截非全屏/非最大化状态下无效的 `Unfullscreen`/`Unmaximize` 请求，修复 GTK 4 拖拽标题栏前无条件发送 `unset_fullscreen` 导致贴边/四角窗口无法恢复原尺寸的问题。
 
-- *（当前仅完成开发环境与打包基线搭建，尚未应用行为补丁。）*
+### 工程架构与构建工作流
 
-更完整的技术实现细节（GPG 验签链路、`gpui-touch` 非 shallow subtree 同步、`.deb` 打包机制与 Ubuntu 26.04 依赖清单）请参阅 **[docs/CUSTOM_FORK.md](docs/CUSTOM_FORK.md)**。
+- **单仓 `git subtree` 管理**：`vendor/denial-apps/`、`vendor/gpui-touch/` 与 `plugins/denial_taskbar/` 均以 `git subtree --squash` 纳入仓内管理；`main` 保持为 `upstream/main` 的干净镜像，所有定制提交落在 `custom` 分支。
+- **复用官方预编译 Flutter Engine**：通过 `packages.denialwm.org` GPG 验签复用官方 `denial-flutter-engine` 与 `denial-plugin-manager` 编译套件，无需下载 `depot_tools` 或从源码编译 40 GB+ 的 C++ 引擎。
+- **自举 `.deb` 开发工具（[`tools/denial-custom`](tools/denial-custom)）**：在 GDM3 中注册为 `Denial-Hachimi2333` 会话（保留 `DesktopNames=Denial`），支持增量编译、`zstd` 极速打包、原子化 `apt` 安装、历史 `.deb` 秒级回滚、`SIGUSR1` 不注销原地热刷新 Flutter Shell，以及一键同步上游与各 subtree。
 
-## 分支与目录结构
-
-| 分支 / 目录 | 说明 |
-| --- | --- |
-| `custom` *（默认分支）* | 个人日常定制与开发分支 |
-| `main` | 上游 `denialwm/denial` 的干净镜像（不直接修改） |
-| `compositor/` | Rust / Smithay Wayland 合成器（`deniald`、`denialctl`、`denial-portal`） |
-| `dart_shell/`、`packages/`、`plugins/` | 嵌入式 Flutter 桌面外壳与内置插件 |
-| `vendor/denial-apps/` | 仓内管理的 GPUI 设置、欢迎页、Polkit 代理与 `denial-plugins` |
-| `vendor/gpui-touch/` | 仓内管理的 GPUI Linux/触控底层框架（`git subtree --squash`） |
-| `tools/denial-custom` | 一键初始化、编译、打 `.deb`、安装、热刷新、回滚与上游同步脚本 |
-
-## Ubuntu 快速构建与开发
+## Ubuntu 快速构建
 
 安装好 [docs/CUSTOM_FORK.md](docs/CUSTOM_FORK.md#6-target-workstation-and-toolchain-baseline) 中列出的系统依赖与 Rust `1.98.0` 工具链后：
 
@@ -70,7 +57,7 @@ tools/denial-custom setup-kit
 # 2. 本机全量编译（合成器 + Flutter Shell + 设置/Polkit/插件管理器 + plugin kit）
 tools/denial-custom build --all
 
-# 3. 极速打包本地 .deb 并安装
+# 3. 打包本地 .deb 并原子安装
 tools/denial-custom deb
 tools/denial-custom install
 
@@ -78,191 +65,36 @@ tools/denial-custom install
 tools/denial-custom check
 ```
 
-### 在 Denial 中开发 Denial 的日常迭代
+### 日常开发迭代
 
 ```bash
-# 改了 Flutter Shell（dart_shell/ 或 plugins/*）—— 装完直接原地热刷新，无需注销、不关窗口
+# 修改 Flutter Shell（dart_shell/、packages/、plugins/）—— 安装后原地热刷新，无需注销
 tools/denial-custom build --shell --kit && tools/denial-custom deb && tools/denial-custom install && tools/denial-custom reload-shell
 
-# 改了设置或权限弹窗（vendor/denial-apps/）—— 装完重开窗口即生效
+# 修改设置 / Polkit / 插件管理器（vendor/denial-apps/）—— 安装后重开对应应用生效
 tools/denial-custom build --settings && tools/denial-custom deb && tools/denial-custom install
 
-# 改了 Rust 合成器（compositor/）—— 装完不影响当前桌面，下次注销重登生效
+# 修改 Rust 合成器（compositor/）—— 安装后下次注销重登生效
 tools/denial-custom build --compositor && tools/denial-custom deb && tools/denial-custom install
 
-# 查看或 2 秒回滚历史 .deb 版本
+# 查看或回滚历史 .deb 版本
 tools/denial-custom rollback
 tools/denial-custom rollback <VERSION>
 
-# 同步上游更新（快进 main、合并进 custom，并在锁文件变化时同步 vendor/ subtree）
+# 同步上游 Denial、vendor/ 子树与 plugins/denial_taskbar
 tools/denial-custom sync-upstream
+tools/denial-custom sync-taskbar
 ```
 
 ## 相关文档
 
-- [Fork 技术参考文档（英文）](docs/CUSTOM_FORK.md) · [Agent 开发规范](AGENTS.md)
-- [上游文档索引](docs/README.md) · [架构说明](docs/architecture.md) · [从源码构建](docs/BUILDING.md)
-- [开源许可证（GPL-3.0-or-later）](LICENSE)
+- [Fork 技术参考（英文）](docs/CUSTOM_FORK.md) —— 分支拓扑、`git subtree` 同步机制、预编译引擎校验与 Ubuntu 26.04 环境基线
+- [仓库开发规范](AGENTS.md) —— 构建边界、测试命令与安全约定
+- [上游文档索引](docs/README.md) —— Denial 上游完整文档入口
+- [架构说明](docs/architecture.md) —— 合成器与嵌入式 Flutter Shell 架构设计
+- [从源码构建](docs/BUILDING.md) —— 完整编译 C++ Flutter/Skia 引擎的上游指南
 
-<!--
-==============================================================================
-Original upstream README.zh-CN.md from denialwm/denial (archived below for reference)
-==============================================================================
+## 许可证与版权声明
 
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/denial-dark.svg">
-    <img alt="Denial" src="assets/branding/denial.svg" width="768">
-  </picture>
-</h1>
-
-<p align="center"><strong>一个 Wayland 合成器。写着写着，有点上头了。</strong></p>
-
-<p align="center">
-  <a href="https://github.com/denialwm/denial/tags"><img alt="最新版本标签" src="https://img.shields.io/github/v/tag/denialwm/denial?sort=semver&amp;style=flat-square&amp;label=version&amp;color=8b5cf6"></a>
-  <a href="https://github.com/denialwm/denial/actions/workflows/branch-validation.yml?query=branch%3Amain"><img alt="主分支构建状态" src="https://img.shields.io/github/actions/workflow/status/denialwm/denial/branch-validation.yml?branch=main&amp;style=flat-square&amp;label=build"></a>
-  <a href="LICENSE"><img alt="许可证：GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square"></a>
-  <a href="https://sponsor.denialwm.org/cn"><img alt="赞助 Denial" src="https://img.shields.io/badge/%E2%99%A5-Sponsor-ea4aaa?style=flat-square"></a>
-</p>
-
-<p align="center"><a href="README.md" lang="en">English</a> | <strong>简体中文</strong></p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/poem-zh-CN-dark.svg">
-    <img src="assets/branding/poem-zh-CN.svg" width="540" alt="让窗轻滑，映着微光；让每处细节，都如你所想。不让配置文件，耗尽夜的漫长；不为强大，舍去漂亮。我们造窗，风景由你来定；最后一笔，是你为它点睛。">
-  </picture>
-</p>
-
-<p align="center">
-  <a href="#安装">安装</a> ·
-  <a href="#修改桌面外壳">修改桌面外壳</a> ·
-  <a href="docs/README.md">文档</a>
-</p>
-
-https://github.com/user-attachments/assets/2c7335bb-7363-46b1-8e3a-0d98c36c64b1
-
-## 功能
-
-- 堆叠、平铺、滚动平铺三种窗口布局。
-- 工作区和触控板手势。你那些“总有一天会做完”的项目，这下都有地方放了。
-- 流畅的动画与过渡效果。
-- 模糊与可自定义的玻璃效果。想低调一点，去设置里调。
-- 浅色和深色主题。强调色可以自己选，也可以从壁纸里取。
-- 布局、显示器、输入、快捷键和外观，都能在设置里改。
-  桌面嘛，用鼠标就该能配置。
-- [实时修改桌面外壳与热重载](#修改桌面外壳)。
-- 支持 Wayland 和 X11 应用（通过 Xwayland）、多显示器、截图及屏幕共享。
-
-欢迎 Hyprland 和 niri 用户。我们不会说出去的。
-
-| 玻璃控制面板 | 换个心情 |
-| --- | --- |
-| [![Denial 桌面，带有半透明控制面板和终端可视化效果](assets/screenshots/glass-dashboard.png)](assets/screenshots/glass-dashboard.png) | [![紫色壁纸下的 Denial 桌面，带有 btop、应用启动器和音频可视化效果](assets/screenshots/desktop-purple.png)](assets/screenshots/desktop-purple.png) |
-| **启动器，凑近看看** | **《鸣潮》，还有点别的** |
-| [![桌面壁纸上的玻璃应用启动器特写](assets/screenshots/glass-launcher.png)](assets/screenshots/glass-launcher.png) | [![运行中的《鸣潮》，上方叠放着熔岩灯和音频可视化终端窗口](assets/screenshots/wuthering-waves.png)](assets/screenshots/wuthering-waves.png) |
-
-## 支持 Denial
-
-比写合成器省心的爱好多的是。偏偏我们就喜欢这个。
-
-如果你喜欢 Denial 的发展方向，欢迎赞助开发。
-
-**[赞助 Denial](https://sponsor.denialwm.org/cn)**
-
-## 安装
-
-Denial 目前处于**公开测试阶段**，运行于 Linux。还有人把它跑在了
-StarryOS 的 [starry-kernel](https://github.com/rcore-os/tgoskits/tree/dev/os/StarryOS/kernel)
-上。看来一个内核还不够。
-Linux 构建支持 **x86-64 和 ARM64**。
-在 1.0 之前，配置和开发接口可能会发生变化。
-
-目前官方 Linux 二进制软件包仅提供 x86-64 版本。对于下列发行版，
-请先查看[软件源配置脚本](install.sh)，再添加已签名的软件源：
-
-```sh
-curl -fsSL https://install.denialwm.org | sh
-```
-
-脚本会展示将要执行的操作，并在使用 `sudo` 前请求确认。
-完成后，运行对应发行版的命令来安装 Denial：
-
-| 发行版 | 安装命令 |
-| --- | --- |
-| Arch Linux / CachyOS / Omarchy 4.0 | `sudo pacman -Syu denial` |
-| Debian 13 / Ubuntu 24.04 LTS | `sudo apt update && sudo apt install denial` |
-| Fedora 44 / 45 | `sudo dnf install denial` |
-
-Alpine Linux 3.24 提供[已签名的 APK 软件包下载](docs/INSTALL.md#alpine-linux-324)。
-ARM64 支持[从源码构建](docs/BUILDING.md)；NixOS 和 Void Linux 也经过测试，
-但目前没有官方二进制软件包。
-
-安装完成后，在显示管理器的会话菜单中选择 **Denial**。
-
-[安装、更新与卸载](docs/INSTALL.md) ·
-[会话设置与渲染器选项](docs/SESSION_STARTUP.md)
-
-## 修改桌面外壳
-
-桌面外壳的界面就是可编辑的 Flutter 代码。安装开发工具后，改一个组件，保存，
-就能看到桌面更新，Wayland 应用照常运行。别忘了你原本是打开电脑来干什么的。
-
-可选的 `denial-ui-development` 软件包仅在 Pacman 软件源中提供：
-
-```sh
-sudo pacman -S denial-ui-development
-denialctl ui setup
-```
-
-在 VSCodium 中打开生成的工作区内的 `dart_shell` 目录，即可在保存时触发热重载。
-如果改出了问题，`denialctl ui restore` 可以恢复软件包自带的桌面外壳，
-哪怕设置界面都打不开也没关系。
-
-[实时开发指南](docs/UI_DEVELOPMENT.md) ·
-[自定义桌面外壳框架](docs/CUSTOM_SHELLS.md)
-
-## 底层实现
-
-Rust 和 Smithay 负责 Wayland、输入与显示。Flutter 把桌面外壳和应用窗口一起绘制出来。
-对，就是那个 Flutter。它升职了。
-
-[了解架构](docs/architecture.md) ·
-[从源码构建](docs/BUILDING.md)
-
-## 为什么叫 Denial
-
-**Denial** 是一个英语单词。这个名字里藏着 **Denia**，后面再加一个字母。
-
-这是对《鸣潮》中 Denia 的一个小小致意。她的故事从未简单说明她最初究竟是什么，
-而这份不确定性本身就很重要。可以确定的是，别人把她当作一种资产：
-被挑选、被塑造，被赋予不属于自己的用途。她本应一直只是一个容器。
-但通过观察人们、学习与人相处，她逐渐有了自己的心，也获得了选择自己未来的能力。
-
-她的故事也映照着 Denial 的核心想法：为某种用途而生，不意味着只能止步于此。
-
-## 在对话中诞生
-
-Denial 由 Doctor Logix 构思、设计架构、主导并测试，
-在与 AI 模型（主要是 Sol 6.1 和 Opus 5.5）的持续协作中开发。最初的实现正是在这些对话中生成的。
-
-Doctor Logix 做出设计与技术决策，在真实硬件上测试结果，不满意就打回去重做。
-这些模型调查问题、提出方案，并编写代码。
-
-创作不只是敲下源代码。
-
-## 文档
-
-目前其余文档仍为英文。我们会在近期将所有其他文档翻译成中文。
-
-[全部指南](docs/README.md) · [控制与恢复](docs/DENIALCTL.md) ·
-[截图与屏幕共享](docs/SCREEN_CAPTURE.md)
-
-[更新日志](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) ·
-[安全](SECURITY.md)
-
-## 许可证
-
-Denial 的原创源代码采用 [GPL-3.0-or-later](LICENSE) 许可证。
-随附的第三方组件和媒体资源保留各自的许可证与署名声明。
--->
+- **项目源代码**：延续 [GPL-3.0-or-later](LICENSE) 开源许可证；Denial 原项目的核心架构与版权归上游 [denialwm/denial](https://github.com/denialwm/denial) 与 Doctor Logix 所有。
+- **README 动态 Logo**（[`assets/branding/readme-logo.webp`](assets/branding/readme-logo.webp)）：素材出自《鸣潮》角色达妮娅（Denia）同人动态表情包**《达妮娅捏捏表情包》**，来源页面为[呜哇小站（表情包仓鼠库）](https://emoji.wuwa.games/archives/daniya-emotelab-eyes-large-merged-20261005)（页面标注作者：鸣潮二创社区，约稿：Rhaast，工具：EmoteLab）。该素材遵循 **[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)** 许可协议（署名-非商业性使用-相同方式共享），仅适用于此 README 展示用动图素材，不影响本项目源代码的 GPL-3.0-or-later 许可协议。
