@@ -43,6 +43,7 @@ from upstream guides, this document governs the `custom` branch of this fork.
 | `upstream` | `https://github.com/denialwm/denial.git` (upstream Denial). |
 | `upstream-apps` | `https://github.com/denialwm/denial-apps.git` (upstream Settings / Polkit / Plugin Manager). |
 | `upstream-gpui` | `https://github.com/denialwm/gpui-touch.git` (upstream GPUI Linux/touch fork). |
+| `upstream-plugins` | `https://github.com/denialwm/denial-plugins.git` (upstream official plugin collection, source of `plugins/denial_taskbar/`). |
 
 ---
 
@@ -57,6 +58,8 @@ additional forked repositories, both trees are vendored in-tree on `custom`:
 vendor/
 ├── denial-apps/    # git subtree (--squash) from denialwm/denial-apps
 └── gpui-touch/     # git subtree (--squash) from denialwm/gpui-touch
+plugins/
+└── denial_taskbar/ # git subtree (--squash) split of plugins/denial_taskbar from denialwm/denial-plugins
 ```
 
 Why both sit directly under `vendor/`:
@@ -92,6 +95,17 @@ This keeps `.git` compact (~72 MB total including Denial, `denial-apps`, and
 `gpui-touch`), preserves standard non-shallow Git behavior, and retains 3-way
 merge support for future upstream updates. `tools/denial-custom sync-upstream`
 automates this procedure whenever `settings/SOURCE_LOCK.json` advances.
+
+### Subtree sync for `plugins/denial_taskbar/`
+
+`plugins/denial_taskbar/` is imported directly from the `plugins/denial_taskbar`
+subdirectory of [`denialwm/denial-plugins`](https://github.com/denialwm/denial-plugins)
+via `git subtree split --prefix=plugins/denial_taskbar` in an isolated temporary
+clone, followed by `git subtree add`/`merge --prefix=plugins/denial_taskbar --squash`.
+This keeps it in its native built-in plugin path (`plugins/denial_taskbar/`),
+avoids pulling unrelated external plugins into the tree, and preserves full
+3-way merge history for local fork patches (`tools/denial-custom sync-taskbar`
+or `tools/denial-custom sync-upstream`).
 
 ---
 
@@ -169,7 +183,8 @@ developing Denial while running inside Denial:
 | `tools/denial-custom install` | Install the latest local `.deb` packages (plus the cached official `denial-flutter-engine` `.deb` if absent) via `sudo apt install -y --allow-downgrades`. Because `dpkg` replaces ELF files atomically via `rename()`, installing while running inside Denial does not crash the active compositor. |
 | `tools/denial-custom reload-shell` | Verifies that all threads of the user's running `deniald` block `SIGUSR1`, then sends `SIGUSR1` to reload `/usr/lib/denial/flutter` in-process without logging out or closing any Wayland/X11 windows. |
 | `tools/denial-custom rollback [VERSION]` | List retained `.deb` versions under `~/.cache/denial/hachimi2333-debs/` or roll back to a known-good version via `sudo apt install --allow-downgrades`. |
-| `tools/denial-custom sync-upstream` | Requires a clean `custom` working tree. Fast-forwards local `main` to `upstream/main`, merges `main` into `custom`, and subtree-syncs `vendor/denial-apps/` and `vendor/gpui-touch/` whenever `settings/SOURCE_LOCK.json` moves. |
+| `tools/denial-custom sync-upstream` | Requires a clean `custom` working tree. Fast-forwards local `main` to `upstream/main`, merges `main` into `custom`, subtree-syncs `vendor/denial-apps/` and `vendor/gpui-touch/` whenever `settings/SOURCE_LOCK.json` moves, and subtree-syncs `plugins/denial_taskbar/` from `upstream-plugins`. |
+| `tools/denial-custom sync-taskbar [REF]` | Subtree-syncs only `plugins/denial_taskbar/` from `upstream-plugins` (`main` by default). |
 | `tools/denial-custom check` | Verifies `/usr/share/wayland-sessions/denial.desktop` (`Name=Denial-Hachimi2333`, `DesktopNames=Denial`), installed `libflutter_engine.so` SHA-256, all installed executables, and runs `/usr/bin/denial-session --check`. |
 
 ### Activation boundaries after `tools/denial-custom install`

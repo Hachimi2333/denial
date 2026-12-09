@@ -43,6 +43,7 @@ PREBUILT_ENGINE="$PREBUILT_ENGINE_DIR/libflutter_engine.so"
 PREBUILT_ENGINE_SHA256_FILE="$PREBUILT_ENGINE_DIR/libflutter_engine.so.sha256"
 SETTINGS_LOCK="$ROOT/settings/SOURCE_LOCK.json"
 VENDOR_ROOT="$ROOT/vendor"
+TASKBAR_UPSTREAM_REPO="${DENIAL_CUSTOM_PLUGINS_REPO:-https://github.com/denialwm/denial-plugins.git}"
 
 RUST_RELEASE="$RUST_TARGET/release"
 BINARY="$RUST_RELEASE/deniald"
@@ -130,6 +131,41 @@ sync_gpui_touch_subtree() {
   git -C "$ROOT" fetch --no-tags "$tmp_repo" "$snap_commit"
   git -C "$ROOT" subtree merge --prefix=vendor/gpui-touch FETCH_HEAD --squash \
     -m "Sync vendor/gpui-touch to ${rev:0:12}"
+  rm -rf --one-file-system -- "$tmp_repo"
+  trap - RETURN
+}
+
+sync_denial_taskbar_subtree() {
+  local target_ref="${1:-main}"
+  local repo tmp_repo rev split_sha last_split
+  repo="$(git -C "$ROOT" remote get-url upstream-plugins 2>/dev/null || printf '%s' "$TASKBAR_UPSTREAM_REPO")"
+  last_split="$(
+    git -C "$ROOT" log --grep='^git-subtree-dir: plugins/denial_taskbar$' --format='%B' -n 1 \
+      | awk '/^git-subtree-split:[[:space:]]*/ { print $2; exit }'
+  )"
+
+  tmp_repo="$(mktemp -d)"
+  trap 'rm -rf --one-file-system -- "$tmp_repo"' RETURN
+  info "Fetching upstream denial-plugins ($target_ref) into temporary staging repo..."
+  git clone --quiet --no-tags "$repo" "$tmp_repo"
+  rev="$(
+    git -C "$tmp_repo" rev-parse --verify "${target_ref}^{commit}" 2>/dev/null \
+      || git -C "$tmp_repo" rev-parse --verify "origin/${target_ref}^{commit}" 2>/dev/null
+  )" || die "could not resolve '$target_ref' in $repo"
+  split_sha="$(git -C "$tmp_repo" subtree split --prefix=plugins/denial_taskbar "$rev")"
+  [[ "$split_sha" =~ ^[0-9a-f]{40}$ ]] || die "failed to split plugins/denial_taskbar at $rev"
+
+  if [[ -n "$last_split" && "$split_sha" == "$last_split" ]]; then
+    info "plugins/denial_taskbar is already up to date (${rev:0:12}, split ${split_sha:0:12})"
+    rm -rf --one-file-system -- "$tmp_repo"
+    trap - RETURN
+    return
+  fi
+
+  info "Merging plugins/denial_taskbar subtree to ${rev:0:12} (split ${split_sha:0:12})..."
+  git -C "$ROOT" fetch --no-tags "$tmp_repo" "$split_sha"
+  git -C "$ROOT" subtree merge --prefix=plugins/denial_taskbar FETCH_HEAD --squash \
+    -m "Sync plugins/denial_taskbar to ${rev:0:12}"
   rm -rf --one-file-system -- "$tmp_repo"
   trap - RETURN
 }
@@ -699,7 +735,18 @@ cmd_sync_upstream() {
   else
     info "gpui-touch lock unchanged (${new_gpui_rev:0:12})"
   fi
+
+  sync_denial_taskbar_subtree main
   info "Upstream sync complete. Run '$0 setup-kit' if prebuilt/flutter-engine/SOURCE_LOCK.json changed."
+}
+
+cmd_sync_taskbar() {
+  local target_ref="${1:-main}"
+  [[ "$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)" == custom ]] \
+    || die 'switch to the custom branch before running sync-taskbar'
+  [[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]] \
+    || die 'working tree is dirty; commit or stash changes first'
+  sync_denial_taskbar_subtree "$target_ref"
 }
 
 cmd_check() {
@@ -743,7 +790,10 @@ Commands:
   reload-shell          Send SIGUSR1 to running deniald to hot-reload Flutter shell
   rollback [VERSION]    List retained .deb versions or roll back to VERSION
   sync-upstream         Fast-forward main from upstream/main, merge into custom,
-                        and subtree-sync vendor/denial-apps & vendor/gpui-touch
+                        and subtree-sync vendor/denial-apps, vendor/gpui-touch,
+                        and plugins/denial_taskbar
+  sync-taskbar [REF]    Subtree-sync plugins/denial_taskbar from upstream-plugins
+                        (defaults to main)
   check                 Verify installed binaries, engine SHA-256, desktop entry,
                         and run denial-session --check
 EOF
@@ -757,6 +807,7 @@ case "${1:-}" in
   reload-shell) shift; cmd_reload_shell "$@" ;;
   rollback) shift; cmd_rollback "$@" ;;
   sync-upstream) shift; cmd_sync_upstream "$@" ;;
+  sync-taskbar) shift; cmd_sync_taskbar "$@" ;;
   check) shift; cmd_check "$@" ;;
   -h | --help | help | '') usage ;;
   *) die "unknown command: $1 (try '$0 help')" ;;

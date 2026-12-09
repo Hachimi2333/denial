@@ -22,17 +22,19 @@ Impeller/Slimpeller Flutter shell + GPUI Settings/Polkit/Plugin Manager).
 - **Branches**: All personal work lands on **`custom`** (the default branch on
   `origin`). `main` is strictly an unmodified mirror of `upstream/main`
   (`denialwm/denial`); never develop on `main` or `dev`.
-- **Vendored subtrees (`vendor/`)**: Unlike upstream, both
-  `vendor/denial-apps/` (Settings, Welcome, Polkit agent, `denial-plugins`) and
-  `vendor/gpui-touch/` (GPUI toolkit) live directly inside this repository as
+- **Vendored subtrees (`vendor/`, `plugins/denial_taskbar/`)**: Unlike upstream,
+  `vendor/denial-apps/` (Settings, Welcome, Polkit agent, `denial-plugins`),
+  `vendor/gpui-touch/` (GPUI toolkit), and `plugins/denial_taskbar/` (split from
+  `denialwm/denial-plugins`) live directly inside this repository as
   `git subtree --squash` directories. Edit Settings/Polkit/Plugin Manager
   directly under `vendor/denial-apps/`.
 - **Upstream sync**: Use `tools/denial-custom sync-upstream` to fast-forward
-  `main`, merge into `custom`, and subtree-sync `vendor/denial-apps/` and
-  `vendor/gpui-touch/`. Never run `git fetch --depth=1` directly inside the main
-  repository (that converts the whole repo to shallow; `tools/denial-custom`
-  uses an isolated temp repo + `git commit-tree` snapshot to keep `denial`
-  non-shallow).
+  `main`, merge into `custom`, and subtree-sync `vendor/denial-apps/`,
+  `vendor/gpui-touch/`, and `plugins/denial_taskbar/` (or `tools/denial-custom
+  sync-taskbar` for the taskbar alone). Never run `git fetch --depth=1` directly
+  inside the main repository (that converts the whole repo to shallow;
+  `tools/denial-custom` uses an isolated temp repo + `git commit-tree` snapshot
+  to keep `denial` non-shallow).
 - **Git identity**: Use the local/global Git identity (`Hachimi2333`); never use
   upstream's `Doctor Logix` author metadata.
 - **Keep upstream packaging metadata clean**: Do not edit
