@@ -1,6 +1,117 @@
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/branding/denial-dark.svg">
+    <img alt="Denial-Hachimi2333" src="assets/branding/denial.svg" width="768">
+  </picture>
+</h1>
+
+<p align="center"><strong>Personal fork of <a href="https://github.com/denialwm/denial">Denial</a> — customized Wayland compositor &amp; desktop environment (<code>Denial-Hachimi2333</code>).</strong></p>
+
+<p align="center">
+  <a href="https://github.com/Hachimi2333/denial/tree/custom"><img alt="Default branch: custom" src="https://img.shields.io/badge/branch-custom-8b5cf6?style=flat-square"></a>
+  <a href="https://github.com/denialwm/denial"><img alt="Upstream: denialwm/denial" src="https://img.shields.io/badge/upstream-denialwm%2Fdenial-52525b?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square"></a>
+</p>
+
+<p align="center"><strong>English</strong> | <a href="README.zh-CN.md" lang="zh-CN">简体中文</a></p>
+
+<p align="center">
+  <a href="#whats-different">What's Different</a> ·
+  <a href="#repository-layout">Repository Layout</a> ·
+  <a href="#quick-start-ubuntu">Quick Start</a> ·
+  <a href="docs/CUSTOM_FORK.md">Fork Technical Guide</a> ·
+  <a href="docs/README.md">Upstream Docs</a>
+</p>
+
+## About this fork
+
+This is my personal fork of [Denial](https://github.com/denialwm/denial) (a Flutter-native Wayland compositor created by Doctor Logix).
+The goal is to fix bugs I run into in daily use and tailor the desktop experience to my own preferences while staying easy to synchronize with upstream.
+
+All original source code remains licensed under [GPL-3.0-or-later](LICENSE), and full credit for Denial belongs to the upstream project.
+
+## What's different
+
+### Infrastructure & workflow changes
+
+- **Session entry**: installs as **`Denial-Hachimi2333`** in the display manager (GDM3) while keeping `DesktopNames=Denial` for portals and autostart compatibility.
+- **Single-repo vendoring (`vendor/`)**: includes both `denial-apps` (Settings, Welcome, Polkit agent, Plugin Manager) and `gpui-touch` directly inside `vendor/` via squashed `git subtree`, so desktop apps can be edited and committed here without maintaining extra forks.
+- **Prebuilt Flutter Engine reuse**: reuses the GPG-verified official `denial-flutter-engine` and `denial-plugin-manager` build kit from `packages.denialwm.org` — no `depot_tools` or 40 GB+ C++ engine build needed.
+- **Self-hosting `.deb` tooling ([`tools/denial-custom`](tools/denial-custom))**: fast incremental Rust/Flutter compilation, ~1–2 s `zstd` `.deb` packaging, atomic `dpkg`/`apt` upgrades, retained `.deb` history for instant rollback, and `SIGUSR1` live Flutter shell reload without logging out.
+
+### Desktop customizations & bug fixes
+
+> This section tracks functional changes on top of upstream `main`.
+
+- *(Baseline environment & packaging ready — no behavioral patches applied yet.)*
+
+For full technical details (GPG verification chain, non-shallow `gpui-touch` subtree updates, `.deb` packaging layout, and Ubuntu 26.04 dependencies), see **[docs/CUSTOM_FORK.md](docs/CUSTOM_FORK.md)**.
+
+## Repository layout
+
+| Path / Branch | Purpose |
+| --- | --- |
+| `custom` *(default)* | Personal development branch |
+| `main` | Clean unmodified mirror of `upstream/main` (`denialwm/denial`) |
+| `compositor/` | Rust/Smithay Wayland compositor (`deniald`, `denialctl`, `denial-portal`) |
+| `dart_shell/`, `packages/`, `plugins/` | Embedded Flutter desktop shell and built-in plugins |
+| `vendor/denial-apps/` | Vendored GPUI Settings, Welcome, Polkit agent, and `denial-plugins` |
+| `vendor/gpui-touch/` | Vendored GPUI Linux/touch toolkit (`git subtree --squash`) |
+| `tools/denial-custom` | Personal setup, build, `.deb` packaging, install, reload, rollback, and upstream sync helper |
+
+## Quick start (Ubuntu)
+
+After installing the system packages and Rust `1.98.0` toolchain listed in [docs/CUSTOM_FORK.md](docs/CUSTOM_FORK.md#6-target-workstation-and-toolchain-baseline):
+
+```bash
+# 1. One-time bootstrap: verify and unpack the official prebuilt Flutter engine & compiler kit
+tools/denial-custom setup-kit
+
+# 2. Full local build (compositor + Flutter shell + Settings/Polkit/denial-plugins + plugin kit)
+tools/denial-custom build --all
+
+# 3. Build fast local .deb packages and install them
+tools/denial-custom deb
+tools/denial-custom install
+
+# 4. Verify installed binaries, engine SHA-256, session entry, and DRM detection
+tools/denial-custom check
+```
+
+### Daily iteration while running Denial
+
+```bash
+# Changed Flutter shell (dart_shell/ or plugins/*) — hot reload in-process, no logout needed
+tools/denial-custom build --shell --kit && tools/denial-custom deb && tools/denial-custom install && tools/denial-custom reload-shell
+
+# Changed Settings / Polkit (vendor/denial-apps/) — reopen the app after install
+tools/denial-custom build --settings && tools/denial-custom deb && tools/denial-custom install
+
+# Changed Rust compositor (compositor/) — takes effect on next login
+tools/denial-custom build --compositor && tools/denial-custom deb && tools/denial-custom install
+
+# Roll back to a previously built .deb
+tools/denial-custom rollback
+tools/denial-custom rollback <VERSION>
+
+# Sync main with upstream/main, merge into custom, and update vendor/ subtrees when locked revisions move
+tools/denial-custom sync-upstream
+```
+
+## Documentation
+
+- [Fork technical reference](docs/CUSTOM_FORK.md) · [Agent instructions](AGENTS.md)
+- [Upstream documentation index](docs/README.md) · [Architecture](docs/architecture.md) · [Building from source](docs/BUILDING.md)
+- [License (GPL-3.0-or-later)](LICENSE)
+
+<!--
+==============================================================================
+Original upstream README.md from denialwm/denial (archived below for reference)
+==============================================================================
+
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/denial-dark.svg">
     <img alt="Denial" src="assets/branding/denial.svg" width="768">
   </picture>
 </h1>
@@ -171,3 +282,4 @@ Authorship is more than typing source code.
 Denial's original source code is licensed under
 [GPL-3.0-or-later](LICENSE). Bundled third-party components and media retain
 their own licenses and attribution notices.
+-->

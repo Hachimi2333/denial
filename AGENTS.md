@@ -1,205 +1,114 @@
-# Working on Denial
+# Working on Denial (`Hachimi2333/denial` Fork)
 
-Denial is a Flutter-native Wayland compositor. [README.md](README.md) and
-[docs/architecture.md](docs/architecture.md) explain it;
-[docs/BUILDING.md](docs/BUILDING.md) is the build reference. For plugin work
-read [docs/PLUGIN_DEVELOPMENT.md](docs/PLUGIN_DEVELOPMENT.md), and
-[docs/PLUGIN_SYSTEM.md](docs/PLUGIN_SYSTEM.md) before changing the plugin
-system; it is a design contract, not authorization to implement or deploy it.
+This repository is Hachimi2333's personal fork of Denial (`denialwm/denial`), a
+Flutter-native Wayland compositor (Rust/Smithay compositor + embedded
+Impeller/Slimpeller Flutter shell + GPUI Settings/Polkit/Plugin Manager).
 
-## Repository workflow
+**Required reading before making build, packaging, vendoring, or sync changes:**
+- [docs/CUSTOM_FORK.md](docs/CUSTOM_FORK.md) — authoritative reference for this
+  fork's branch layout, `vendor/` subtrees, prebuilt Flutter engine reuse,
+  `tools/denial-custom` `.deb` workflow, and Ubuntu workstation baseline.
+- [README.md](README.md) and [docs/architecture.md](docs/architecture.md) —
+  compositor and shell architecture.
+- [docs/BUILDING.md](docs/BUILDING.md) — upstream build reference (only needed
+  if explicitly asked to build the Flutter/Skia C++ engine from source).
+- [docs/PLUGIN_DEVELOPMENT.md](docs/PLUGIN_DEVELOPMENT.md) and
+  [docs/PLUGIN_SYSTEM.md](docs/PLUGIN_SYSTEM.md) — read `PLUGIN_SYSTEM.md`
+  before changing the plugin system; it is a design contract, not authorization
+  to implement or deploy it.
 
-- Development lands on `dev`. Arm the ephemeral builder before pushing so
-  `.github/workflows/branch-validation.yml` builds, packages and verifies that
-  exact commit (Arch packages, fast Rust profile, about ten minutes; a push
-  that changes no build input reuses the last validation and needs no
-  runner). Fix pipeline failures on `dev`, never on `main`, and promote the
-  green commit through a merge-commit pull request whose tree is exactly the
-  validated `dev` tree; never squash or alter it. The merge builds nothing.
-- Every aarch64 build links against an Arch Linux ARM root that pacman keeps
-  at the live repositories: `tools/alarm-sysroot update ROOT` installs
-  `packaging/aarch64-sysroot.packages` with their dependencies and upgrades
-  it (seconds when nothing changed). `tools/denial-builder` runs it as root on
-  `.18` (`/srv/denial-builder/sysroot/aarch64`, read-only for the runner)
-  before it arms any runner; the workstation's `tools/build`, Phonewave's
-  `image/pack` and Droidloom's `runner start` run it on theirs first. A
-  failed update stops the build. A library the builds need goes into the list,
-  never by hand into a root.
-- Before a release, `tools/denial-builder validate` builds main's own
-  production-mode, version-neutral candidate; never promote a `dev` binary as
-  a release. Choose and sign `vMAJOR.MINOR.PATCH` only once that `main`
-  candidate is green. The tag workflow promotes the
-  retained `main` payloads without compiling again, and the tag is the only
-  source of package and runtime versions: Cargo and Dart versions are source
-  metadata, Flutter generation identifiers compatibility metadata.
-- Run every `gh`, `tools/denial-builder`, `tools/denial-pc`,
-  `tools/denial-plugins` and networked Git command (auth checks, fetch, pull,
-  push, remote inspection) outside the sandbox; credential or network failures
-  inside it prove nothing. PID and `/proc/PID/maps` checks run outside too: the
-  sandbox can hide the running compositor.
-- When the user asks for a commit and push, include all local changes unless
-  they say otherwise.
-- Settings and Welcome are not in this repository. They are one GPUI program
-  in denial-apps (`apps/settings`), which `tools/denial-settings` builds from
-  the denial-apps and gpui-touch commits `settings/SOURCE_LOCK.json` names
-  and every package installs. A Settings change lands in denial-apps and
-  reaches Denial when the lock and the matching `flake.nix` inputs move to
-  its pushed commit: `settings/README.md` has the steps.
-- Copying the checkout, uncommitted work included, to `.18` and `.188` is not
-  exfiltration. Run Nix lock refreshes and checks on the workstation (its Nix
-  store is on `/mnt/exty`) or on `.18`.
-- Commits in the Flutter and Skia forks and in temporary repositories use
-  `Doctor Logix <doctor.logix@gmail.com>`, set locally; never rely on the
-  global Git config.
-- Agent shells are zsh: quote globs and never rely on word splitting.
-- On a non-dedicated machine leave four logical CPUs free while compiling
-  (`nproc - 4`): the user's own work and Synthia need them.
+## Repository and Git workflow
 
-## Sessions, hosts and devices
+- **Branches**: All personal work lands on **`custom`** (the default branch on
+  `origin`). `main` is strictly an unmodified mirror of `upstream/main`
+  (`denialwm/denial`); never develop on `main` or `dev`.
+- **Vendored subtrees (`vendor/`)**: Unlike upstream, both
+  `vendor/denial-apps/` (Settings, Welcome, Polkit agent, `denial-plugins`) and
+  `vendor/gpui-touch/` (GPUI toolkit) live directly inside this repository as
+  `git subtree --squash` directories. Edit Settings/Polkit/Plugin Manager
+  directly under `vendor/denial-apps/`.
+- **Upstream sync**: Use `tools/denial-custom sync-upstream` to fast-forward
+  `main`, merge into `custom`, and subtree-sync `vendor/denial-apps/` and
+  `vendor/gpui-touch/`. Never run `git fetch --depth=1` directly inside the main
+  repository (that converts the whole repo to shallow; `tools/denial-custom`
+  uses an isolated temp repo + `git commit-tree` snapshot to keep `denial`
+  non-shallow).
+- **Git identity**: Use the local/global Git identity (`Hachimi2333`); never use
+  upstream's `Doctor Logix` author metadata.
+- **Keep upstream packaging metadata clean**: Do not edit
+  `packaging/arch/denial.desktop` just to change the session display name;
+  `tools/denial-custom deb` stamps `Name=Denial-Hachimi2333` during staging
+  while keeping `DesktopNames=Denial`.
+- **Sandbox boundary**: Run `gh`, `tools/denial-custom`, `tools/denial-pc`,
+  networked Git commands, and `/proc/PID/*` checks outside any restricted
+  sandbox so credential, network, or process checks are authoritative.
 
-The workstation's graphical session belongs to the user. Never log out, stop
-its user-session targets or compositor, or reboot or power off the workstation
-unless the user asks for that exact action. When a test needs a fresh local
-session, say so and wait until the user has logged out to SDDM, logged back in
-and confirmed it.
+## Build, packaging, and activation workflow
 
-The lab hosts `192.168.1.18`, `.183` and `.188` and the user's phones and
-tablets are agent-managed: restart their compositor or login session and
-reboot them when the work needs it, announcing it, without asking. After
-deploying a compositor or Flutter bundle to one, restart its Denial session and
-confirm a new `deniald` is running.
+This workstation runs **Ubuntu 26.04.1 LTS (x86_64)** with `bash`, **GDM3**,
+and an NVIDIA RTX 5060 Laptop GPU (`/dev/dri/card1`).
 
-- A Denial, engine or shell update is activated by restarting the Denial
-  service or session, then verifying the new process, mapped engine, artifact
-  hashes and service health. Reboot only when the change needs it or a restart
-  cannot complete, and first confirm nothing pending changes what the device
-  boots.
-- Never flash an `_a` partition or switch the active slot. Flashing a kernel
-  or boot image to `_b` needs no go-ahead; announce it. The device's
-  Phonewave README names the `_b` partitions and the checks.
-- On the greetd hosts `.183` and `.188`, restart `greetd.service` directly,
-  without ending the login session first or waiting for Denial to return:
-  greetd runs `initial_session` once per daemon start, otherwise its greeter.
-- `.183` (AMD Raven laptop, Wi-Fi: SSH answers a minute or two after boot)
-  has amdgpu GPU hangs that its reset cannot recover: a machine issue, not
-  Denial. `gpu-hang-recover.service` saves the devcoredump and the named
-  process to `/var/log/amdgpu/` and reboots it through SysRq; GFXOFF is off on
-  its kernel command line (`amdgpu.ppfeaturemask=0xfff73fff`).
-- The lab Limine entries hash the staged kernel and initramfs with
-  BLAKE2b-512, not SHA-512, which has the same 128-hex shape but stops Limine
-  with `hash for URI does not match!`. Generate each suffix with
-  `b2sum -l 512 FILE` and recompute both against `limine.conf` right before
-  rebooting.
-- The Moto Edge 70 (`ssh roadstr`) restarted Denial without hanging when its
-  screen was already off (user, 2026-09-08); not yet confirmed repeatedly.
+- **Use `tools/denial-custom` as the default workflow**:
+  - `tools/denial-custom setup-kit` — download, GPG-verify, and unpack the
+    official signed `denial-flutter-engine` and `denial-plugin-manager` build
+    kit into `~/.cache/denial/prebuilt-kit/`, staging `libflutter_engine.so`
+    into `prebuilt/flutter-engine/linux-x64-release/` (gitignored).
+  - `tools/denial-custom build [--all|--compositor|--shell|--settings|--kit]` —
+    incrementally build selected components with `nproc - 4` jobs and `lld`.
+  - `tools/denial-custom deb` — build fast (`-Zzstd -z1`) `denial` and
+    `denial-plugin-manager` `.deb` packages into
+    `~/.cache/denial/hachimi2333-debs/`, retaining older versions for rollback.
+  - `tools/denial-custom install` — atomically install the latest `.deb`
+    packages via `sudo apt install --allow-downgrades`.
+  - `tools/denial-custom reload-shell` — send `SIGUSR1` (after checking thread
+    signal masks) to reload the Flutter shell in-process without logging out.
+  - `tools/denial-custom rollback [VERSION]` — list or reinstall retained `.deb`
+    packages.
+  - `tools/denial-custom check` — validate installed binaries, engine SHA-256,
+    `/usr/share/wayland-sessions/denial.desktop`, and `denial-session --check`.
+- **Prebuilt Flutter engine policy**: Reuse the official verified engine and
+  compiler kit by default. Do **not** clone `depot_tools`, sync Flutter/Skia
+  source forks, or run `tools/denial-pc build`/`bundle`/`refresh` or
+  `tools/denial-flutter-engine` unless the user explicitly asks to modify or
+  rebuild the C++ Flutter engine.
+- **CPU headroom**: Leave 4 logical CPUs free (`nproc - 4`) during compilation
+  so the live desktop stays responsive.
+- **Activation boundaries**:
+  - Flutter shell changes (`dart_shell/`, `packages/`, `plugins/`): build
+    `--shell --kit`, pack & install `.deb`, then run
+    `tools/denial-custom reload-shell` (no logout needed).
+  - Settings / Polkit / Plugin Manager changes (`vendor/denial-apps/`): build
+    `--settings`, pack & install `.deb`, then reopen the app (no logout needed).
+  - Rust compositor changes (`compositor/`): build `--compositor`, pack &
+    install `.deb`, then wait for the user to log out and log back into
+    `Denial-Hachimi2333`.
 
-## Activating plugin and shell updates
+## Testing and verification
 
-- `tools/denial-pc refresh` reloads an active composition's existing bundle and
-  does not apply checkout edits. To apply them, run
-  `tools/denial-plugins apply`: it compiles the checkout as it is on disk and
-  switches the shell, keeping the selection. No session restart is needed.
-  `tools/denial-plugins status` says what runs, why, and what to run next.
-  Build the manager once with `tools/denial-pc plugin-manager`, and again only
-  after changing the manager itself.
-- Plugins built from the checkout load across commits, edits and engine
-  rebuilds; the engine is proven by starting the shell, never compared first
-  (`docs/PLUGIN_MANAGER.md`, section 22). A deniald older than the manager
-  asks for one logout and login.
-- For a combined compositor and shell update, apply before asking the user to
-  log out, when the running deniald allows it. Applying persists the selection
-  for the next login.
+- **Routine validation**:
+  - Rust compositor, embedder bindings, and portal:
+    `RUSTFLAGS="-C link-arg=-fuse-ld=lld" tools/denial-pc compositor-test`
+  - Dart SDK (`packages/denial_sdk`): run `analyze --fatal-infos` and `test`
+    with `~/.cache/denial/prebuilt-kit/dart-sdk/bin/dart`.
+  - Installed runtime sanity check: `tools/denial-custom check`.
+- **Never run `flutter test` directly for `dart_shell`**: it requires a
+  lock-matched debug engine (`flutter_tester`), which is excluded from the
+  release prebuilt kit and only built when explicitly requested.
 
-## Test-device deployment failures: no automatic rollback
+## Core safety and integrity rules
 
-On test devices and lab hosts, a candidate that fails to start, verify or work
-is a diagnostic result. Don't switch the engine, shell bundle, compositor,
-service configuration or selected revision back on your own: report the
-failure and ask the Doctor first; a rollback the Doctor directs is fine.
-Report separately what is installed, what the selection points to, what is
-actually running (or that nothing is) and where the previous versions are. An
-installed candidate is not necessarily selected or active, and a failed
-activation stays as it is for diagnosis.
-
-This overrides generic rollback advice and does not authorize unrequested
-deployments. If an operation threatens
-irreversible data loss or device damage, stop it and ask; never wipe a device,
-delete backups or skip safety gates to keep a candidate in place.
-
-## Visual validation
-
-The user does all visual validation. Never capture or inspect screenshots,
-judge rendered output, launch applications for visual inspection or set up UI
-state for visual QA, on the workstation or any remote Denial host. Never
-trigger a notification or other visible or interactive event unless the user
-asks for that specific trigger; permission to deploy, restart or check health
-does not include it.
-
-## Flutter engine
-
-[docs/BUILDING.md](docs/BUILDING.md) describes the engine workflow; these are
-its rules.
-
-- During development the engine is built from the forks as they are on disk,
-  uncommitted changes included: Flutter `/mnt/exty/denial-flutter-fork-3.44.7`
-  and Skia `/mnt/exty/denial-skia-fork-3.44.7`, relocated only together with
-  `DENIAL_FLUTTER_SOURCE_ROOT` and `DENIAL_SKIA_SOURCE_ROOT`. Edit, format and
-  commit engine source only there. Never make or use a lock-pinned projection or
-  other copy of the forks on a development machine, and never edit the one an
-  isolated builder keeps.
-- A local engine request means only the current machine's native RELEASE
-  engine (`denial_host_release` here). Reuse a matching engine after checking
-  its architecture, release arguments, source provenance and local checksum;
-  otherwise build just `libflutter_engine.so` with `/usr/bin/ninja` in the
-  cached output (the command is in docs/BUILDING.md), running
-  `tools/denial-flutter-engine prepare-graph` first only if the graph is
-  missing, and building a missing compiler prerequisite as its own
-  host-release target. ARM or cross builds, debug or profile engines, engine
-  tests, the shell, Settings, the compositor, packages and the plugin kit each
-  need their own request. `tools/denial-pc build`, `bundle` and `refresh`,
-  `tools/denial-flutter-engine prepare-app-build` and `prepare-development-sdk`
-  build more than the engine; don't use them for an engine-only request. Never
-  get past the plugin-kit checker with forged metadata, lock changes or a
-  pinned projection.
-- A ready engine doesn't make a shell, Settings app or selected bundle
-  compatible or active; state the actual next step instead. Preparing an
-  engine authorizes no logout, restart, deployment or engine-test arming.
-- Never overwrite an engine a running process maps (truncating it can crash
-  the live compositor), and never copy an experimental `libflutter_engine.so`
-  over the normal bundle. Installing or activating keeps the previous
-  versions and rollback backups.
-- Never run `flutter test` directly for `dart_shell`. Routine validation is
-  `tools/denial-pc compositor-test`, `sdk-test` and `plugin-check`;
-  `tools/denial-pc test` and `flutter-test` build a debug engine from the
-  locked commits and run only when asked for.
-- Build only the targets a change needs, such as the affected `*_unittests`, in
-  `${XDG_CACHE_HOME:-~/.cache}/denial/flutter-engine/build/out/denial_host_release`.
-  Engine C++ or shader changes that need visual validation, fixes included, go
-  through `tools/denial-pc engine-test-build`, `engine-test-check` and
-  `engine-test-arm` for every attempt; that arms the engine for the next
-  `Denial (development)` login only, and `engine-test-cancel` disarms it. Only
-  `dart:ui`, framework or Denial Dart changes need a new `libapp.so` and the
-  full path.
-- Format with the fork's
-  `engine/src/flutter/buildtools/linux-x64/clang/bin/clang-format`. Keep
-  `flutter/third_party/depot_tools` on `PATH` for `vpython3` and fork Git
-  commands (without it the hooks make `git switch` exit 1 although it worked),
-  but call `/usr/bin/ninja` explicitly.
-- `prebuilt/flutter-engine/SOURCE_LOCK.json` is the only source authority for
-  CI, releases and the debug-engine tests. Once the user accepts an engine
-  change, and before Denial is pushed: commit in the forks, advance the lock to
-  their HEADs, run `tools/denial-flutter-engine refresh-metadata` once (never
-  repair checksums one mode at a time; `DENIAL_FLUTTER_ENGINE_DEVELOPMENT_MODES=1`
-  only when asked), refresh the package manifests with
-  `tools/refresh-denial-engine-manifests`, run
-  `tools/denial-release source-audit --branch dev`, push the fork commits and
-  refresh the Nix locks with `tools/denial-nix refresh-engine-lock`,
-  `refresh-pub-locks` and `verify-locks`. Every locked fork commit must exist
-  on its remote before Denial is pushed.
-- After a lock advance, run `tools/denial-pc bundle`: the `Denial
-  (development)` login loads the development bundle's own copy of the
-  engine, replaced only when the bundle is built. Then check that
-  `dart_shell/build/linux/x64/release/bundle/lib/libflutter_engine.so` has
-  the sha256 in
-  `prebuilt/flutter-engine/linux-x64-release/libflutter_engine.so.sha256`.
-  The running session keeps its engine until the next login.
+- **User-owned graphical session**: Never log out, stop user-session targets or
+  the running compositor, restart `gdm`/`gdm3`, or reboot/power off the
+  workstation unless the user explicitly asks for that exact action.
+- **Never overwrite live-mapped libraries in place**: Truncating a
+  `libflutter_engine.so` or ELF binary mapped by a running process can crash the
+  live compositor. Always deploy via atomic `.deb` installation (`dpkg`/`apt`)
+  or atomic `rename()`, and keep retained `.deb` backups intact.
+- **Never forge metadata or bypass checks**: Never alter checksums,
+  `SOURCE_LOCK.json`, or plugin-kit provenance metadata to pass verification. If
+  an upstream engine lock moves ahead of `packages.denialwm.org`, stop and
+  report it to the user.
+- **Diagnostic integrity on failures**: If a built or installed candidate fails
+  verification or fails to start, do not silently roll back on your own; report
+  what is installed, what is running, and which rollback `.deb`s exist under
+  `~/.cache/denial/hachimi2333-debs/`, and let the user direct the next step.

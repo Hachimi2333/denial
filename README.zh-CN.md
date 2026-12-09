@@ -1,6 +1,117 @@
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/branding/denial-dark.svg">
+    <img alt="Denial-Hachimi2333" src="assets/branding/denial.svg" width="768">
+  </picture>
+</h1>
+
+<p align="center"><strong><a href="https://github.com/denialwm/denial">Denial</a> 的个人定制分支 —— 面向日常自用的 Wayland 合成器与桌面环境（<code>Denial-Hachimi2333</code>）。</strong></p>
+
+<p align="center">
+  <a href="https://github.com/Hachimi2333/denial/tree/custom"><img alt="默认分支：custom" src="https://img.shields.io/badge/branch-custom-8b5cf6?style=flat-square"></a>
+  <a href="https://github.com/denialwm/denial"><img alt="上游仓库：denialwm/denial" src="https://img.shields.io/badge/upstream-denialwm%2Fdenial-52525b?style=flat-square"></a>
+  <a href="LICENSE"><img alt="许可证：GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square"></a>
+</p>
+
+<p align="center"><a href="README.md" lang="en">English</a> | <strong>简体中文</strong></p>
+
+<p align="center">
+  <a href="#与上游的差异">与上游的差异</a> ·
+  <a href="#分支与目录结构">分支与目录结构</a> ·
+  <a href="#ubuntu-快速构建与开发">快速开始</a> ·
+  <a href="docs/CUSTOM_FORK.md">Fork 技术参考</a> ·
+  <a href="docs/README.md">上游文档</a>
+</p>
+
+## 关于本 Fork
+
+本仓库是 [Denial](https://github.com/denialwm/denial)（由 Doctor Logix 创建的 Flutter 原生 Wayland 合成器）的个人定制分支。
+创建本分支的目的是在方便跟进上游更新的前提下，修复日常使用中遇到的 Bug，并将桌面交互和细节逐步改造成最顺手的样子。
+
+项目延续 [GPL-3.0-or-later](LICENSE) 开源许可证，核心架构与原创成果归上游 Denial 项目所有。
+
+## 与上游的差异
+
+### 工程与工作流改动
+
+- **登录器会话名称**：在 GDM3 等显示管理器中注册为 **`Denial-Hachimi2333`**，同时保留 `DesktopNames=Denial` 以完整兼容 portal 与自启动机制。
+- **单仓管理 `vendor/` 子项目**：通过压缩的 `git subtree` 将 `denial-apps`（设置、欢迎页、Polkit 代理、插件管理器）与 `gpui-touch` 直接纳入仓内 `vendor/` 目录，无需额外 fork 多个仓库即可一站式修改与提交。
+- **复用官方预编译魔改 Flutter Engine**：通过 `packages.denialwm.org` 签名源直接验签复用 `denial-flutter-engine` 与 `denial-plugin-manager` 中的预编译引擎及构建工具套件，无需下载 `depot_tools` 或从源码编译 40 GB+ 的 C++ 引擎。
+- **面向自举开发的本地 `.deb` 工具（[`tools/denial-custom`](tools/denial-custom)）**：支持增量编译、`zstd` 极速打包（约 1–2 秒）、`dpkg`/`apt` 原子替换升级、历史 `.deb` 留存秒级回滚，以及改 Flutter Shell 后 `SIGUSR1` 不注销原地热刷新。
+
+### 桌面功能定制与 Bug 修复记录
+
+> 此处记录相对上游 `main` 的行为改动与修复。
+
+- *（当前仅完成开发环境与打包基线搭建，尚未应用行为补丁。）*
+
+更完整的技术实现细节（GPG 验签链路、`gpui-touch` 非 shallow subtree 同步、`.deb` 打包机制与 Ubuntu 26.04 依赖清单）请参阅 **[docs/CUSTOM_FORK.md](docs/CUSTOM_FORK.md)**。
+
+## 分支与目录结构
+
+| 分支 / 目录 | 说明 |
+| --- | --- |
+| `custom` *（默认分支）* | 个人日常定制与开发分支 |
+| `main` | 上游 `denialwm/denial` 的干净镜像（不直接修改） |
+| `compositor/` | Rust / Smithay Wayland 合成器（`deniald`、`denialctl`、`denial-portal`） |
+| `dart_shell/`、`packages/`、`plugins/` | 嵌入式 Flutter 桌面外壳与内置插件 |
+| `vendor/denial-apps/` | 仓内管理的 GPUI 设置、欢迎页、Polkit 代理与 `denial-plugins` |
+| `vendor/gpui-touch/` | 仓内管理的 GPUI Linux/触控底层框架（`git subtree --squash`） |
+| `tools/denial-custom` | 一键初始化、编译、打 `.deb`、安装、热刷新、回滚与上游同步脚本 |
+
+## Ubuntu 快速构建与开发
+
+安装好 [docs/CUSTOM_FORK.md](docs/CUSTOM_FORK.md#6-target-workstation-and-toolchain-baseline) 中列出的系统依赖与 Rust `1.98.0` 工具链后：
+
+```bash
+# 1. 首次初始化：验签并解压官方预编译 Flutter 引擎与编译套件
+tools/denial-custom setup-kit
+
+# 2. 本机全量编译（合成器 + Flutter Shell + 设置/Polkit/插件管理器 + plugin kit）
+tools/denial-custom build --all
+
+# 3. 极速打包本地 .deb 并安装
+tools/denial-custom deb
+tools/denial-custom install
+
+# 4. 校验已安装的二进制、引擎 SHA-256、会话项与显卡探测状态
+tools/denial-custom check
+```
+
+### 在 Denial 中开发 Denial 的日常迭代
+
+```bash
+# 改了 Flutter Shell（dart_shell/ 或 plugins/*）—— 装完直接原地热刷新，无需注销、不关窗口
+tools/denial-custom build --shell --kit && tools/denial-custom deb && tools/denial-custom install && tools/denial-custom reload-shell
+
+# 改了设置或权限弹窗（vendor/denial-apps/）—— 装完重开窗口即生效
+tools/denial-custom build --settings && tools/denial-custom deb && tools/denial-custom install
+
+# 改了 Rust 合成器（compositor/）—— 装完不影响当前桌面，下次注销重登生效
+tools/denial-custom build --compositor && tools/denial-custom deb && tools/denial-custom install
+
+# 查看或 2 秒回滚历史 .deb 版本
+tools/denial-custom rollback
+tools/denial-custom rollback <VERSION>
+
+# 同步上游更新（快进 main、合并进 custom，并在锁文件变化时同步 vendor/ subtree）
+tools/denial-custom sync-upstream
+```
+
+## 相关文档
+
+- [Fork 技术参考文档（英文）](docs/CUSTOM_FORK.md) · [Agent 开发规范](AGENTS.md)
+- [上游文档索引](docs/README.md) · [架构说明](docs/architecture.md) · [从源码构建](docs/BUILDING.md)
+- [开源许可证（GPL-3.0-or-later）](LICENSE)
+
+<!--
+==============================================================================
+Original upstream README.zh-CN.md from denialwm/denial (archived below for reference)
+==============================================================================
+
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/denial-dark.svg">
     <img alt="Denial" src="assets/branding/denial.svg" width="768">
   </picture>
 </h1>
@@ -154,3 +265,4 @@ Doctor Logix 做出设计与技术决策，在真实硬件上测试结果，不�
 
 Denial 的原创源代码采用 [GPL-3.0-or-later](LICENSE) 许可证。
 随附的第三方组件和媒体资源保留各自的许可证与署名声明。
+-->
