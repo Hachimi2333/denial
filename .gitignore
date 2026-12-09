@@ -52,3 +52,8 @@ MOTO_WIFI_DEPLOY.md
 
 
 __pycache__/
+
+# Local custom workspace targets (custom branch)
+/vendor/denial-apps/target/
+/vendor/gpui-touch/target/
+

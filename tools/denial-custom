@@ -1,0 +1,763 @@
+#!/usr/bin/env bash
+# Personal build, packaging, installation, hot-reload, rollback, and upstream
+# sync workflow for Denial-Hachimi2333 on Ubuntu/Debian.
+#
+# Reuses the signed official Denial Flutter Engine + Plugin Manager build kit
+# from packages.denialwm.org so dart_shell and plugins compile natively without
+# syncing depot_tools or building the C++ Flutter/Skia engine from source.
+set -euo pipefail
+export LC_ALL=C
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=lib/denial-architecture.sh
+source "$SCRIPT_DIR/lib/denial-architecture.sh"
+denial_arch_configure
+
+if [[ -d "${HOME:-}/.cargo/bin" ]]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+CACHE_HOME="${XDG_CACHE_HOME:-${HOME:?HOME is required}/.cache}"
+BUILD_ROOT="${DENIAL_PC_BUILD_ROOT:-$CACHE_HOME/denial/pc-build}"
+RUST_TARGET="${DENIAL_PC_RUST_TARGET:-$BUILD_ROOT/rust}"
+DEPENDENCY_ROOT="${DENIAL_PC_DEPENDENCY_ROOT:-$CACHE_HOME/denial/pc-dependencies}"
+PREBUILT_KIT_ROOT="${DENIAL_CUSTOM_KIT_ROOT:-$CACHE_HOME/denial/prebuilt-kit}"
+PREBUILT_KIT="$PREBUILT_KIT_ROOT/kit"
+PREBUILT_DART_SDK="$PREBUILT_KIT_ROOT/dart-sdk"
+DEB_STORE="${DENIAL_CUSTOM_DEB_STORE:-$CACHE_HOME/denial/hachimi2333-debs}"
+ENGINE_DEB_DIR="$DEB_STORE/engine"
+STAGE_ROOT="$BUILD_ROOT/custom-deb-stage"
+
+SESSION_NAME="${DENIAL_CUSTOM_SESSION_NAME:-Denial-Hachimi2333}"
+PACKAGER="${DENIAL_CUSTOM_PACKAGER:-Hachimi2333 <Hachimi2333@qq.com>}"
+SIGNING_KEY_FPR='AE4108FA5E91E26BE0EE331E0F5B3AD16E023091'
+PUBLIC_KEY_URL='https://packages.denialwm.org/denial-repo-key.asc'
+APT_BASE_URL='https://packages.denialwm.org/apt'
+APT_SUITE='noble'
+APT_ARCH='amd64'
+
+FLUTTER_ENGINE_ABI="$(jq -er '.compatibility.flutter_engine_abi' "$ROOT/packaging/arch/flutter-engine/manifest.json")"
+PREBUILT_ENGINE_DIR="$ROOT/prebuilt/flutter-engine/$DENIAL_FLUTTER_PLATFORM-release"
+PREBUILT_ENGINE="$PREBUILT_ENGINE_DIR/libflutter_engine.so"
+PREBUILT_ENGINE_SHA256_FILE="$PREBUILT_ENGINE_DIR/libflutter_engine.so.sha256"
+SETTINGS_LOCK="$ROOT/settings/SOURCE_LOCK.json"
+VENDOR_ROOT="$ROOT/vendor"
+
+RUST_RELEASE="$RUST_TARGET/release"
+BINARY="$RUST_RELEASE/deniald"
+CONTROL_BINARY="$RUST_RELEASE/denialctl"
+PORTAL_BINARY="$RUST_RELEASE/denial-portal"
+BUNDLE="${DENIAL_PC_BUNDLE:-$ROOT/dart_shell/build/linux/$DENIAL_FLUTTER_ARCH/release/bundle}"
+BUNDLE_ASSEMBLY="${DENIAL_PC_BUNDLE_ASSEMBLY:-$BUILD_ROOT/flutter/release}"
+KIT_OUT_LINK="$BUILD_ROOT/plugin-manager/build-kit"
+
+AVAILABLE_CPUS="$(nproc)"
+if ((AVAILABLE_CPUS > 4)); then
+  DEFAULT_BUILD_JOBS=$((AVAILABLE_CPUS - 4))
+else
+  DEFAULT_BUILD_JOBS=1
+fi
+BUILD_JOBS="${DENIAL_BUILD_JOBS:-$DEFAULT_BUILD_JOBS}"
+
+die() {
+  printf 'denial-custom: %s\n' "$*" >&2
+  exit 1
+}
+
+info() {
+  printf '==> %s\n' "$*"
+}
+
+file_sha256() {
+  sha256sum -- "$1" | awk '{ print $1 }'
+}
+
+download_file() {
+  local url="$1"
+  local dest="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+      --output "$dest" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$dest" "$url"
+  else
+    die 'neither curl nor wget is available'
+  fi
+}
+
+host_glibc_version() {
+  ldd --version | head -n 1 | grep -oE '[0-9]+\.[0-9]+$'
+}
+
+expected_engine_sha256() {
+  awk 'NR == 1 { print $1 }' "$PREBUILT_ENGINE_SHA256_FILE"
+}
+
+configure_rust_build_env() {
+  local profile="${1:-development}"
+  export DENIAL_RUST_PROFILE="$profile"
+  denial_rust_profile_configure
+  if command -v ld.lld >/dev/null 2>&1; then
+    if [[ "${RUSTFLAGS:-}" != *fuse-ld=lld* ]]; then
+      export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-fuse-ld=lld"
+    fi
+  fi
+}
+
+require_vendor_sources() {
+  [[ -f "$VENDOR_ROOT/denial-apps/Cargo.toml" ]] \
+    || die "missing $VENDOR_ROOT/denial-apps (expected git subtree on custom branch)"
+  [[ -f "$VENDOR_ROOT/gpui-touch/Cargo.toml" ]] \
+    || die "missing $VENDOR_ROOT/gpui-touch (expected git subtree on custom branch)"
+}
+
+sync_gpui_touch_subtree() {
+  local repo rev tmp_repo snap_commit
+  repo="$(jq -er '.gpui_touch.repository' "$SETTINGS_LOCK")"
+  rev="$(jq -er '.gpui_touch.revision' "$SETTINGS_LOCK")"
+  [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || die "invalid gpui_touch revision: $rev"
+
+  tmp_repo="$(mktemp -d)"
+  trap 'rm -rf --one-file-system -- "$tmp_repo"' RETURN
+  git init --quiet "$tmp_repo"
+  info "Shallow-fetching gpui-touch ${rev:0:12} into temporary staging repo..."
+  git -C "$tmp_repo" fetch --depth 1 --no-tags "$repo" "$rev"
+  snap_commit="$(
+    git -C "$tmp_repo" commit-tree "${rev}^{tree}" \
+      -m "gpui-touch snapshot ${rev}"
+  )"
+  git -C "$ROOT" fetch --no-tags "$tmp_repo" "$snap_commit"
+  git -C "$ROOT" subtree merge --prefix=vendor/gpui-touch FETCH_HEAD --squash \
+    -m "Sync vendor/gpui-touch to ${rev:0:12}"
+  rm -rf --one-file-system -- "$tmp_repo"
+  trap - RETURN
+}
+
+parse_packages_field() {
+  local packages_file="$1"
+  local pkg_name="$2"
+  local field="$3"
+  awk -v target="$pkg_name" -v wanted="$field" '
+    BEGIN { in_pkg = 0 }
+    /^Package:[[:space:]]*/ {
+      val = $0; sub(/^Package:[[:space:]]*/, "", val)
+      in_pkg = (val == target)
+      next
+    }
+    /^[[:space:]]*$/ { in_pkg = 0; next }
+    in_pkg && index($0, wanted ":") == 1 {
+      val = $0; sub("^" wanted ":[[:space:]]*", "", val)
+      print val
+      exit
+    }
+  ' "$packages_file"
+}
+
+setup_kit() {
+  local work_tmp gpg_home key_file inrelease packages_file expected_packages_sha
+  local engine_ver engine_path engine_sha engine_deb
+  local pm_ver pm_path pm_sha pm_deb
+  local expected_so_sha extracted_tmp kit_stage
+
+  mkdir -p -- "$PREBUILT_KIT_ROOT" "$ENGINE_DEB_DIR" "$DEB_STORE"
+  work_tmp="$(mktemp -d)"
+  trap 'rm -rf --one-file-system -- "$work_tmp"' EXIT
+  gpg_home="$work_tmp/gnupg"
+  mkdir -p -m 0700 "$gpg_home"
+
+  key_file="$work_tmp/denial-repo-key.asc"
+  info "Downloading and verifying Denial signing key..."
+  download_file "$PUBLIC_KEY_URL" "$key_file"
+  local fpr
+  fpr="$(
+    gpg --homedir "$gpg_home" --batch --show-keys --with-colons --fingerprint "$key_file" \
+      | awk -F: '
+          $1 == "pub" { pubs++ }
+          $1 == "fpr" && fpr == "" { fpr = toupper($10) }
+          END { if (pubs != 1 || fpr == "") exit 1; print fpr }
+        '
+  )" || die 'downloaded key is not a single valid OpenPGP public key'
+  [[ "$fpr" == "$SIGNING_KEY_FPR" ]] \
+    || die "signing key fingerprint mismatch: got $fpr, expected $SIGNING_KEY_FPR"
+  gpg --homedir "$gpg_home" --batch --quiet --import "$key_file"
+
+  inrelease="$work_tmp/InRelease"
+  info "Downloading and verifying signed APT InRelease ($APT_SUITE)..."
+  download_file "$APT_BASE_URL/dists/$APT_SUITE/InRelease" "$inrelease"
+  gpg --homedir "$gpg_home" --batch --quiet --verify "$inrelease" \
+    || die 'InRelease GPG signature verification failed'
+
+  expected_packages_sha="$(
+    awk '
+      /^SHA256:/ { in_sha = 1; next }
+      in_sha && /^[^ ]/ { in_sha = 0 }
+      in_sha && $3 == "main/binary-'"$APT_ARCH"'/Packages" { print $1; exit }
+    ' "$inrelease"
+  )"
+  [[ "$expected_packages_sha" =~ ^[0-9a-f]{64}$ ]] \
+    || die 'could not read Packages SHA-256 from verified InRelease'
+
+  packages_file="$work_tmp/Packages"
+  download_file "$APT_BASE_URL/dists/$APT_SUITE/main/binary-$APT_ARCH/Packages" "$packages_file"
+  [[ "$(file_sha256 "$packages_file")" == "$expected_packages_sha" ]] \
+    || die 'Packages file SHA-256 does not match signed InRelease'
+
+  engine_ver="$(parse_packages_field "$packages_file" denial-flutter-engine Version)"
+  engine_path="$(parse_packages_field "$packages_file" denial-flutter-engine Filename)"
+  engine_sha="$(parse_packages_field "$packages_file" denial-flutter-engine SHA256)"
+  pm_ver="$(parse_packages_field "$packages_file" denial-plugin-manager Version)"
+  pm_path="$(parse_packages_field "$packages_file" denial-plugin-manager Filename)"
+  pm_sha="$(parse_packages_field "$packages_file" denial-plugin-manager SHA256)"
+  [[ -n "$engine_ver" && -n "$engine_path" && "$engine_sha" =~ ^[0-9a-f]{64}$ ]] \
+    || die 'incomplete denial-flutter-engine metadata in Packages'
+  [[ -n "$pm_ver" && -n "$pm_path" && "$pm_sha" =~ ^[0-9a-f]{64}$ ]] \
+    || die 'incomplete denial-plugin-manager metadata in Packages'
+
+  engine_deb="$ENGINE_DEB_DIR/$(basename -- "$engine_path")"
+  if [[ -f "$engine_deb" && "$(file_sha256 "$engine_deb")" == "$engine_sha" ]]; then
+    info "Reusing verified $(basename -- "$engine_deb")"
+  else
+    info "Downloading $(basename -- "$engine_deb")..."
+    download_file "$APT_BASE_URL/$engine_path" "$engine_deb.tmp"
+    [[ "$(file_sha256 "$engine_deb.tmp")" == "$engine_sha" ]] \
+      || die "SHA-256 mismatch for $(basename -- "$engine_deb")"
+    mv -f -- "$engine_deb.tmp" "$engine_deb"
+  fi
+  ln -sfn -- "$(basename -- "$engine_deb")" "$ENGINE_DEB_DIR/latest-engine.deb"
+
+  pm_deb="$PREBUILT_KIT_ROOT/$(basename -- "$pm_path")"
+  if [[ -f "$pm_deb" && "$(file_sha256 "$pm_deb")" == "$pm_sha" ]]; then
+    info "Reusing verified $(basename -- "$pm_deb")"
+  else
+    info "Downloading $(basename -- "$pm_deb") (~93 MB)..."
+    download_file "$APT_BASE_URL/$pm_path" "$pm_deb.tmp"
+    [[ "$(file_sha256 "$pm_deb.tmp")" == "$pm_sha" ]] \
+      || die "SHA-256 mismatch for $(basename -- "$pm_deb")"
+    mv -f -- "$pm_deb.tmp" "$pm_deb"
+  fi
+
+  expected_so_sha="$(expected_engine_sha256)"
+  if [[ -f "$PREBUILT_KIT_ROOT/.stamp" \
+    && "$(cat "$PREBUILT_KIT_ROOT/.stamp")" == "${pm_sha}:${expected_so_sha}" \
+    && -x "$PREBUILT_KIT/flutter/bin/flutter" \
+    && -x "$PREBUILT_DART_SDK/bin/dart" \
+    && -f "$PREBUILT_ENGINE" \
+    && "$(file_sha256 "$PREBUILT_ENGINE")" == "$expected_so_sha" ]]; then
+    info "Prebuilt Flutter/Engine kit is already up to date ($pm_ver)"
+  else
+    info "Extracting prebuilt Flutter/Dart/Engine kit from $(basename -- "$pm_deb")..."
+    extracted_tmp="$(mktemp -d "$PREBUILT_KIT_ROOT/.extract.XXXXXX")"
+    dpkg-deb -x "$pm_deb" "$extracted_tmp"
+
+    local so_in_kit="$extracted_tmp/usr/lib/denial/plugin-build-kit/runtime/prebuilt/flutter-engine/$DENIAL_FLUTTER_PLATFORM-release/libflutter_engine.so"
+    [[ -f "$so_in_kit" ]] || die "missing libflutter_engine.so in extracted kit: $so_in_kit"
+    local actual_so_sha
+    actual_so_sha="$(file_sha256 "$so_in_kit")"
+    [[ "$actual_so_sha" == "$expected_so_sha" ]] \
+      || die "official kit engine SHA-256 ($actual_so_sha) differs from repo lock ($expected_so_sha); upstream engine may have moved ahead of published release"
+
+    kit_stage="$(mktemp -d "$PREBUILT_KIT_ROOT/.kit.XXXXXX")"
+    mv -- "$extracted_tmp/usr/lib/denial/plugin-build-kit" "$kit_stage/kit"
+    mv -- "$extracted_tmp/usr/lib/denial/dart-sdk" "$kit_stage/dart-sdk"
+    rm -rf --one-file-system -- "$extracted_tmp"
+
+    # Make Flutter cache writable and wire dart-sdk + sky_engine symlinks so
+    # both flutter assemble and tools/prepare-denial-plugin-kit work directly.
+    chmod -R u+w -- "$kit_stage/kit" "$kit_stage/dart-sdk"
+    ln -sfn -- "$PREBUILT_DART_SDK" "$kit_stage/kit/flutter/bin/cache/dart-sdk"
+    ln -sfn -- "$PREBUILT_DART_SDK" "$kit_stage/kit/engine/out/denial_host_release/dart-sdk"
+    mkdir -p -- "$kit_stage/kit/engine/out/denial_host_release/gen/dart-pkg"
+    ln -sfn -- "$PREBUILT_KIT/flutter/bin/cache/pkg/sky_engine" \
+      "$kit_stage/kit/engine/out/denial_host_release/gen/dart-pkg/sky_engine"
+
+    rm -rf --one-file-system -- "$PREBUILT_KIT" "$PREBUILT_DART_SDK"
+    mv -- "$kit_stage/kit" "$PREBUILT_KIT"
+    mv -- "$kit_stage/dart-sdk" "$PREBUILT_DART_SDK"
+    rmdir "$kit_stage"
+
+    install -Dm755 -- \
+      "$PREBUILT_KIT/runtime/prebuilt/flutter-engine/$DENIAL_FLUTTER_PLATFORM-release/libflutter_engine.so" \
+      "$PREBUILT_ENGINE"
+    rm -f -- "$PREBUILT_ENGINE.local.sha256"
+
+    printf '%s\n' "${engine_ver%%-*}" > "$PREBUILT_KIT_ROOT/engine-version"
+    printf '%s:%s\n' "$pm_sha" "$expected_so_sha" > "$PREBUILT_KIT_ROOT/.stamp"
+    info "Prebuilt Flutter/Engine kit ready at $PREBUILT_KIT (engine sha256 ${actual_so_sha:0:12}...)"
+  fi
+
+  require_vendor_sources
+  rm -rf --one-file-system -- "$work_tmp"
+  trap - EXIT
+}
+
+require_kit() {
+  [[ -x "$PREBUILT_KIT/flutter/bin/flutter" \
+    && -x "$PREBUILT_DART_SDK/bin/dart" \
+    && -f "$PREBUILT_ENGINE" ]] \
+    || die "prebuilt kit not ready; run '$0 setup-kit' first"
+  [[ "$(file_sha256 "$PREBUILT_ENGINE")" == "$(expected_engine_sha256)" ]] \
+    || die "staged libflutter_engine.so does not match SOURCE_LOCK; run '$0 setup-kit'"
+}
+
+build_compositor() {
+  info "Building Rust compositor (deniald, denialctl, denial-portal) with $BUILD_JOBS jobs..."
+  (
+    cd -- "$ROOT/compositor"
+    CARGO_TARGET_DIR="$RUST_TARGET" cargo build \
+      --locked --release --jobs "$BUILD_JOBS" \
+      --features flutter \
+      --bin deniald --bin denialctl
+    CARGO_TARGET_DIR="$RUST_TARGET" cargo build \
+      --locked --release --jobs "$BUILD_JOBS" \
+      -p denial-portal
+  )
+  [[ -x "$BINARY" && -x "$CONTROL_BINARY" && -x "$PORTAL_BINARY" ]] \
+    || die 'compositor build did not produce all expected binaries'
+  info "Built compositor binaries under $RUST_RELEASE"
+}
+
+build_shell() {
+  require_kit
+  local kit_flutter="$PREBUILT_KIT/flutter/bin/flutter"
+  local icu_data="$PREBUILT_KIT/engine/out/denial_host_release/icudtl.dat"
+  [[ -f "$icu_data" ]] || die "missing icudtl.dat in prebuilt kit: $icu_data"
+
+  info "Refreshing denial_flutter_sdk localizations..."
+  (
+    cd -- "$ROOT/packages/denial_flutter_sdk"
+    "$kit_flutter" pub get --enforce-lockfile
+  )
+
+  info "Assembling Flutter shell (dart_shell) with prebuilt engine kit..."
+  mkdir -p -- "$BUNDLE_ASSEMBLY" "$BUNDLE/data" "$BUNDLE/lib"
+  (
+    cd -- "$ROOT/dart_shell"
+    "$kit_flutter" pub get
+    "$kit_flutter" assemble \
+      --suppress-analytics \
+      --resource-pool-size="$BUILD_JOBS" \
+      --output="$BUNDLE_ASSEMBLY" \
+      -dTargetFile=lib/main.dart \
+      -dBuildMode=release \
+      -dTargetPlatform="$DENIAL_FLUTTER_PLATFORM" \
+      -dDartObfuscation=false \
+      -dTrackWidgetCreation=true \
+      -dTreeShakeIcons=true \
+      "release_bundle_${DENIAL_FLUTTER_PLATFORM}_assets"
+  )
+  [[ -f "$BUNDLE_ASSEMBLY/lib/libapp.so" ]] || die 'flutter assemble did not produce libapp.so'
+  mkdir -p -- "$BUNDLE/data/flutter_assets"
+  rsync -a --delete "$BUNDLE_ASSEMBLY/flutter_assets/" "$BUNDLE/data/flutter_assets/"
+  install -m644 -- "$icu_data" "$BUNDLE/data/icudtl.dat"
+  install -m755 -- "$BUNDLE_ASSEMBLY/lib/libapp.so" "$BUNDLE/lib/libapp.so"
+  install -m755 -- "$PREBUILT_ENGINE" "$BUNDLE/lib/libflutter_engine.so"
+  info "Built Flutter shell bundle at $BUNDLE"
+}
+
+build_settings() {
+  require_vendor_sources
+  info "Building Settings, Polkit agent, and denial-plugins from vendor/ with $BUILD_JOBS jobs..."
+  DENIAL_SETTINGS_SOURCE_ROOT="$VENDOR_ROOT" \
+  DENIAL_BUILD_JOBS="$BUILD_JOBS" \
+    "$ROOT/tools/denial-settings" build
+}
+
+build_kit() {
+  require_kit
+  local staging kit_id
+  mkdir -p -- "$BUILD_ROOT/plugin-manager/build-kits"
+  staging="$(mktemp -d "$BUILD_ROOT/plugin-manager/preparing-kit.XXXXXX")"
+  trap 'rm -rf --one-file-system -- "$staging"' EXIT
+
+  info "Preparing fresh plugin-build-kit matching current checkout..."
+  "$ROOT/tools/prepare-denial-plugin-kit" \
+    --flutter-root "$PREBUILT_KIT/flutter" \
+    --engine-root "$PREBUILT_KIT/engine" \
+    --engine-target denial_host_release \
+    --platform "$DENIAL_FLUTTER_PLATFORM" \
+    --output "$staging/kit"
+
+  kit_id="$(file_sha256 "$staging/kit/kit.json")"
+  if [[ ! -d "$BUILD_ROOT/plugin-manager/build-kits/$kit_id" ]]; then
+    mv -- "$staging/kit" "$BUILD_ROOT/plugin-manager/build-kits/$kit_id"
+  fi
+  ln -s "build-kits/$kit_id" "$staging/build-kit"
+  mv -Tf -- "$staging/build-kit" "$KIT_OUT_LINK"
+  ln -sfn -- "$PREBUILT_DART_SDK" "$BUILD_ROOT/plugin-manager/dart-sdk"
+
+  if [[ -d "$BUNDLE" ]]; then
+    install -m644 -- \
+      "$KIT_OUT_LINK/runtime/.denial-ui-source.json" \
+      "$BUNDLE/.denial-ui-source.json"
+  fi
+
+  # Prune previous kit directories so cache does not grow unboundedly.
+  local cached_kit cached_id
+  while IFS= read -r -d '' cached_kit; do
+    cached_id="${cached_kit##*/}"
+    [[ "$cached_id" != "$kit_id" && "$cached_id" =~ ^[0-9a-f]{64}$ ]] || continue
+    chmod -R u+w -- "$cached_kit" 2>/dev/null || true
+    rm -rf --one-file-system -- "$cached_kit"
+  done < <(find "$BUILD_ROOT/plugin-manager/build-kits" -mindepth 1 -maxdepth 1 -type d -print0)
+
+  rm -rf --one-file-system -- "$staging"
+  trap - EXIT
+  info "Plugin build kit ready ($kit_id)"
+}
+
+cmd_build() {
+  local want_compositor=0 want_shell=0 want_settings=0 want_kit=0
+  local rust_profile='development'
+  if (($# == 0)); then
+    want_compositor=1; want_shell=1; want_settings=1; want_kit=1
+  fi
+  while (($#)); do
+    case "$1" in
+      --all) want_compositor=1; want_shell=1; want_settings=1; want_kit=1 ;;
+      --compositor) want_compositor=1 ;;
+      --shell) want_shell=1 ;;
+      --settings) want_settings=1 ;;
+      --kit) want_kit=1 ;;
+      --release-lto) rust_profile='release' ;;
+      *) die "unknown build option: $1" ;;
+    esac
+    shift
+  done
+  if ((!want_compositor && !want_shell && !want_settings && !want_kit)); then
+    want_compositor=1; want_shell=1; want_settings=1; want_kit=1
+  fi
+
+  configure_rust_build_env "$rust_profile"
+  ((!want_compositor)) || build_compositor
+  ((!want_shell)) || build_shell
+  ((!want_settings)) || build_settings
+  ((!want_kit)) || build_kit
+}
+
+cmd_deb() {
+  local compress_args=(-Zzstd -z1)
+  while (($#)); do
+    case "$1" in
+      --xz) compress_args=(-Zxz) ;;
+      --fast | --zstd) compress_args=(-Zzstd -z1) ;;
+      --none) compress_args=(-Znone) ;;
+      *) die "unknown deb option: $1" ;;
+    esac
+    shift
+  done
+
+  require_kit
+  local settings_bin polkit_bin plugins_bin
+  settings_bin="$("$ROOT/tools/denial-settings" path)"
+  polkit_bin="$("$ROOT/tools/denial-settings" polkit-path)"
+  plugins_bin="$("$ROOT/tools/denial-settings" plugins-path)"
+  [[ -x "$BINARY" && -x "$CONTROL_BINARY" && -x "$PORTAL_BINARY" ]] \
+    || die "missing compositor binaries; run '$0 build' first"
+  [[ -f "$BUNDLE/lib/libapp.so" && -f "$BUNDLE/data/flutter_assets/AssetManifest.bin" ]] \
+    || die "missing Flutter bundle; run '$0 build --shell' first"
+  [[ -x "$settings_bin" && -x "$polkit_bin" && -x "$plugins_bin" ]] \
+    || die "missing Settings/Polkit/denial-plugins binaries; run '$0 build --settings' first"
+  [[ -f "$KIT_OUT_LINK/kit.json" && -f "$KIT_OUT_LINK/runtime/.denial-ui-source.json" ]] \
+    || die "missing plugin-build-kit; run '$0 build --kit' first"
+
+  local base_ver short_sha timestamp dirty_suffix pkg_ver host_glibc
+  base_ver='0.6.14'
+  [[ ! -f "$PREBUILT_KIT_ROOT/engine-version" ]] \
+    || base_ver="$(tr -d '[:space:]' < "$PREBUILT_KIT_ROOT/engine-version")"
+  short_sha="$(git -C "$ROOT" rev-parse --short=8 HEAD)"
+  timestamp="$(date +%Y%m%d%H%M%S)"
+  dirty_suffix=''
+  if [[ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]]; then
+    dirty_suffix='.dirty'
+  fi
+  pkg_ver="${base_ver}+hachimi2333.${timestamp}.g${short_sha}${dirty_suffix}-1"
+  host_glibc="$(host_glibc_version)"
+  [[ "$host_glibc" =~ ^[0-9]+\.[0-9]+$ ]] || die "failed to detect host glibc version"
+
+  mkdir -p -- "$DEB_STORE" "$(dirname -- "$STAGE_ROOT")"
+  local work_tmp
+  work_tmp="$(mktemp -d "$BUILD_ROOT/custom-deb.XXXXXX")"
+  trap 'rm -rf --one-file-system -- "$work_tmp"' EXIT
+
+  local denial_root="$work_tmp/denial"
+  local pm_root="$work_tmp/denial-plugin-manager"
+  install -d -m 0755 "$denial_root" "$pm_root"
+
+  info "Staging denial payload ($pkg_ver, session='$SESSION_NAME')..."
+  install -Dm755 "$BINARY" "$denial_root/usr/bin/deniald"
+  install -Dm755 "$CONTROL_BINARY" "$denial_root/usr/bin/denialctl"
+  install -Dm755 "$PORTAL_BINARY" "$denial_root/usr/bin/denial-portal"
+  install -Dm755 "$ROOT/packaging/arch/denial-session" "$denial_root/usr/bin/denial-session"
+  install -Dm644 "$ROOT/packaging/denial-session.target" \
+    "$denial_root/usr/lib/systemd/user/denial-session.target"
+  install -Dm644 "$ROOT/packaging/arch/denial-portal.service" \
+    "$denial_root/usr/lib/systemd/user/denial-portal.service"
+  install -Dm755 "$ROOT/packaging/denial-suspend-mode" \
+    "$denial_root/usr/lib/systemd/system-sleep/denial-suspend-mode"
+  install -Dm755 "$ROOT/packaging/denial-suspend-mode" \
+    "$denial_root/usr/lib/elogind/system-sleep/denial-suspend-mode"
+  install -Dm755 "$ROOT/packaging/denial-protect-session" \
+    "$denial_root/usr/lib/denial/denial-protect-session"
+  install -Dm644 "$ROOT/packaging/denial-protect@.service" \
+    "$denial_root/usr/lib/systemd/system/denial-protect@.service"
+
+  install -d -m 0755 "$denial_root/usr/lib/denial/flutter/data"
+  cp -a -- "$BUNDLE/data/flutter_assets" "$denial_root/usr/lib/denial/flutter/data/flutter_assets"
+  chmod -R u=rwX,go=rX "$denial_root/usr/lib/denial/flutter/data/flutter_assets"
+  install -Dm755 "$BUNDLE/lib/libapp.so" "$denial_root/usr/lib/denial/flutter/lib/libapp.so"
+  install -Dm644 "$KIT_OUT_LINK/runtime/.denial-ui-source.json" \
+    "$denial_root/usr/lib/denial/flutter/.denial-ui-source.json"
+
+  "$ROOT/tools/denial-settings" stage "$denial_root"
+  "$ROOT/tools/stage-denial-plugin-manager" "$pm_root" \
+    "$plugins_bin" "$KIT_OUT_LINK" "$PREBUILT_DART_SDK"
+
+  # Customize display-manager session display name without modifying upstream tracked files.
+  sed "s|^Name=Denial$|Name=$SESSION_NAME|" "$ROOT/packaging/arch/denial.desktop" \
+    > "$work_tmp/denial.desktop"
+  grep -Fqx "Name=$SESSION_NAME" "$work_tmp/denial.desktop" \
+    || die "failed to set Name=$SESSION_NAME in denial.desktop"
+  install -Dm644 "$work_tmp/denial.desktop" \
+    "$denial_root/usr/share/wayland-sessions/denial.desktop"
+
+  install -Dm644 "$ROOT/packaging/arch/denial-portals.conf" \
+    "$denial_root/usr/share/xdg-desktop-portal/denial-portals.conf"
+  install -Dm644 "$ROOT/packaging/arch/denial.portal" \
+    "$denial_root/usr/share/xdg-desktop-portal/portals/denial.portal"
+  install -Dm644 "$ROOT/packaging/arch/org.freedesktop.impl.portal.desktop.denial.service" \
+    "$denial_root/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.denial.service"
+  install -Dm644 "$ROOT/packaging/arch/xdg-desktop-portal-wlr-Denial" \
+    "$denial_root/etc/xdg/xdg-desktop-portal-wlr/Denial"
+  install -Dm644 "$ROOT/packaging/denial-fingerprint.rules" \
+    "$denial_root/usr/share/polkit-1/rules.d/50-denial-fingerprint.rules"
+  install -Dm644 "$ROOT/packaging/denial-protect.rules" \
+    "$denial_root/usr/share/polkit-1/rules.d/50-denial-protect.rules"
+  install -Dm644 "$ROOT/packaging/geoclue-denial.conf" \
+    "$denial_root/etc/geoclue/conf.d/90-denial.conf"
+  install -Dm644 "$ROOT/packaging/arch/outputs.conf" \
+    "$denial_root/etc/denial/outputs.conf"
+  install -Dm644 "$ROOT/packaging/arch/session.conf" \
+    "$denial_root/etc/denial/session.conf"
+
+  install -Dm644 "$ROOT/README.md" "$denial_root/usr/share/doc/denial/README.md"
+  "$ROOT/tools/generate-denial-package-copyright" denial "$denial_root/usr/share/doc/denial/copyright"
+  install -d -m 0755 "$denial_root/usr/share/man/man1"
+  local manual
+  for manual in denialctl deniald denial-session denial-portal; do
+    gzip -n -9 --stdout "$ROOT/docs/man/$manual.1" \
+      > "$denial_root/usr/share/man/man1/$manual.1.gz"
+    chmod 0644 "$denial_root/usr/share/man/man1/$manual.1.gz"
+  done
+  install -Dm644 "$ROOT/LICENSE" "$denial_root/usr/share/licenses/denial/LICENSE"
+
+  # Build denial .deb
+  local denial_size pm_size denial_deb pm_deb
+  denial_size="$(du -sk --apparent-size "$denial_root" | cut -f1)"
+  install -d -m 0755 "$denial_root/DEBIAN"
+  cat > "$denial_root/DEBIAN/control" <<EOF
+Package: denial
+Version: $pkg_ver
+Architecture: $APT_ARCH
+Maintainer: $PACKAGER
+Installed-Size: $denial_size
+Section: x11
+Priority: optional
+Depends: bash, coreutils, git, dbus, denial-flutter-engine-abi (= $FLUTTER_ENGINE_ABI), init-system-helpers (>= 1.66~), libc6 (>= $host_glibc), libegl1, libgbm1, libgles2, libwayland-client0, libgcc-s1, libgl1, libfontconfig1, libinput10, libpam0g, libpolkit-agent-1-0, polkitd | policykit-1, libpulse0, libseat1, libudev1, libvulkan1, libxkbcommon0, rtkit, x11-xkb-utils, xkb-data, xserver-xorg-core, xwayland
+Recommends: fonts-noto-cjk, mesa-vulkan-drivers, network-manager, pipewire-pulse, power-profiles-daemon, upower, xdg-desktop-portal, xdg-desktop-portal-gtk, xdg-desktop-portal-wlr, zenity
+Suggests: ddcutil, iw, wireless-regdb, denial-plugin-manager (= $pkg_ver), gdm3
+Conflicts: denial-git
+Homepage: https://github.com/Hachimi2333/denial
+Description: Custom locally-built Denial compositor ($SESSION_NAME)
+ Locally compiled Denial Wayland compositor, Flutter shell, and Settings
+ (custom branch), paired with the official $FLUTTER_ENGINE_ABI Flutter engine.
+EOF
+  printf '%s\n' \
+    /etc/denial/outputs.conf \
+    /etc/denial/session.conf \
+    /etc/xdg/xdg-desktop-portal-wlr/Denial \
+    > "$denial_root/DEBIAN/conffiles"
+  install -m 0755 "$ROOT/packaging/debian/postinst" "$denial_root/DEBIAN/postinst"
+  install -m 0755 "$ROOT/packaging/debian/postrm" "$denial_root/DEBIAN/postrm"
+
+  pm_size="$(du -sk --apparent-size "$pm_root" | cut -f1)"
+  install -d -m 0755 "$pm_root/DEBIAN"
+  cat > "$pm_root/DEBIAN/control" <<EOF
+Package: denial-plugin-manager
+Version: $pkg_ver
+Architecture: $APT_ARCH
+Maintainer: $PACKAGER
+Installed-Size: $pm_size
+Section: devel
+Priority: optional
+Depends: denial (= $pkg_ver), git, libc6 (>= $host_glibc)
+Homepage: https://github.com/Hachimi2333/denial
+Description: Custom plugin manager and compiler kit for $SESSION_NAME
+ Locally compiled denial-plugins backend and matched plugin-build-kit.
+EOF
+
+  denial_deb="$DEB_STORE/denial_${pkg_ver}_${APT_ARCH}.deb"
+  pm_deb="$DEB_STORE/denial-plugin-manager_${pkg_ver}_${APT_ARCH}.deb"
+
+  info "Building $(basename -- "$denial_deb") (${compress_args[*]})..."
+  dpkg-deb --root-owner-group --uniform-compression "${compress_args[@]}" \
+    --build "$denial_root" "$denial_deb" >/dev/null
+  info "Building $(basename -- "$pm_deb") (${compress_args[*]})..."
+  dpkg-deb --root-owner-group --uniform-compression "${compress_args[@]}" \
+    --build "$pm_root" "$pm_deb" >/dev/null
+
+  ln -sfn -- "$(basename -- "$denial_deb")" "$DEB_STORE/latest-denial.deb"
+  ln -sfn -- "$(basename -- "$pm_deb")" "$DEB_STORE/latest-plugin-manager.deb"
+
+  rm -rf --one-file-system -- "$work_tmp"
+  trap - EXIT
+  printf '\nBuilt custom .deb packages:\n  %s\n  %s\n' "$denial_deb" "$pm_deb"
+}
+
+cmd_install() {
+  local denial_deb pm_deb engine_deb
+  local -a packages=()
+  denial_deb="$(readlink -f -- "$DEB_STORE/latest-denial.deb" 2>/dev/null || true)"
+  pm_deb="$(readlink -f -- "$DEB_STORE/latest-plugin-manager.deb" 2>/dev/null || true)"
+  engine_deb="$(readlink -f -- "$ENGINE_DEB_DIR/latest-engine.deb" 2>/dev/null || true)"
+  [[ -f "$denial_deb" && -f "$pm_deb" ]] \
+    || die "missing built .deb packages in $DEB_STORE; run '$0 deb' first"
+  if ! dpkg-query -W -f='${Status}\n' denial-flutter-engine 2>/dev/null | grep -Fq 'install ok installed'; then
+    [[ -f "$engine_deb" ]] || die "missing engine .deb; run '$0 setup-kit' first"
+    packages+=("$engine_deb")
+  fi
+  packages+=("$denial_deb" "$pm_deb")
+  info "Installing: ${packages[*]}"
+  sudo apt install -y --allow-downgrades "${packages[@]}"
+}
+
+cmd_reload_shell() {
+  local pid status mask blocked
+  pid="$(pgrep -u "$(id -u)" -x deniald || true)"
+  [[ "$pid" =~ ^[0-9]+$ ]] \
+    || die "expected exactly one running deniald for this user, found: ${pid:-none}"
+  for status in "/proc/$pid/task/"*/status; do
+    mask="$(awk '/^SigBlk:/ { print $2 }' "$status" 2>/dev/null)" || continue
+    [[ "$mask" =~ ^[0-9a-fA-F]{16}$ ]] || continue
+    blocked=$(( 16#${mask:12} >> 9 & 1 ))
+    ((blocked)) || die "deniald PID $pid has a thread not blocking SIGUSR1; restart session instead"
+  done
+  kill -USR1 "$pid"
+  info "Sent SIGUSR1 to deniald (PID $pid) for in-process Flutter shell reload."
+}
+
+cmd_rollback() {
+  if (($# == 0)); then
+    info "Retained .deb packages in $DEB_STORE:"
+    ls -lt -- "$DEB_STORE"/denial_*.deb 2>/dev/null || printf '  (none)\n'
+    printf '\nUsage: %s rollback <VERSION>  (e.g. 0.6.14+hachimi2333.20261209...-1)\n' "$0"
+    return
+  fi
+  local target_ver="$1"
+  local denial_deb="$DEB_STORE/denial_${target_ver}_${APT_ARCH}.deb"
+  local pm_deb="$DEB_STORE/denial-plugin-manager_${target_ver}_${APT_ARCH}.deb"
+  [[ -f "$denial_deb" ]] || die "not found: $denial_deb"
+  local -a pkgs=("$denial_deb")
+  [[ ! -f "$pm_deb" ]] || pkgs+=("$pm_deb")
+  info "Rolling back to $target_ver..."
+  sudo apt install -y --allow-downgrades "${pkgs[@]}"
+}
+
+cmd_sync_upstream() {
+  local old_apps_rev new_apps_rev old_gpui_rev new_gpui_rev
+  [[ "$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)" == custom ]] \
+    || die 'switch to the custom branch before running sync-upstream'
+  [[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=normal)" ]] \
+    || die 'working tree is dirty; commit or stash changes first'
+
+  old_apps_rev="$(jq -er '.denial_apps.revision' "$SETTINGS_LOCK")"
+  old_gpui_rev="$(jq -er '.gpui_touch.revision' "$SETTINGS_LOCK")"
+  info "Fetching upstream Denial (main) and upstream-apps..."
+  git -C "$ROOT" fetch upstream main
+  git -C "$ROOT" fetch --no-tags upstream-apps main
+  git -C "$ROOT" fetch origin main || true
+
+  info "Fast-forwarding local main to upstream/main..."
+  git -C "$ROOT" branch -f main upstream/main
+  info "Merging main into custom..."
+  git -C "$ROOT" merge --no-edit main
+
+  new_apps_rev="$(jq -er '.denial_apps.revision' "$SETTINGS_LOCK")"
+  if [[ "$new_apps_rev" != "$old_apps_rev" ]]; then
+    info "settings/SOURCE_LOCK.json moved denial-apps: ${old_apps_rev:0:12} -> ${new_apps_rev:0:12}"
+    git -C "$ROOT" fetch --no-tags upstream-apps "$new_apps_rev"
+    git -C "$ROOT" subtree pull --prefix=vendor/denial-apps "$new_apps_rev" --squash \
+      -m "Sync vendor/denial-apps to ${new_apps_rev:0:12}"
+  else
+    info "denial-apps lock unchanged (${new_apps_rev:0:12})"
+  fi
+
+  new_gpui_rev="$(jq -er '.gpui_touch.revision' "$SETTINGS_LOCK")"
+  if [[ "$new_gpui_rev" != "$old_gpui_rev" ]]; then
+    info "settings/SOURCE_LOCK.json moved gpui-touch: ${old_gpui_rev:0:12} -> ${new_gpui_rev:0:12}"
+    sync_gpui_touch_subtree
+  else
+    info "gpui-touch lock unchanged (${new_gpui_rev:0:12})"
+  fi
+  info "Upstream sync complete. Run '$0 setup-kit' if prebuilt/flutter-engine/SOURCE_LOCK.json changed."
+}
+
+cmd_check() {
+  info "Checking installed session desktop entry..."
+  local desktop='/usr/share/wayland-sessions/denial.desktop'
+  [[ -f "$desktop" ]] || die "missing $desktop"
+  grep -Fqx "Name=$SESSION_NAME" "$desktop" \
+    || die "$desktop does not declare Name=$SESSION_NAME"
+  grep -Fqx 'DesktopNames=Denial' "$desktop" \
+    || die "$desktop does not declare DesktopNames=Denial"
+  printf 'ok  %-18s %s (Name=%s)\n' 'session entry' "$desktop" "$SESSION_NAME"
+
+  info "Checking installed engine SHA-256..."
+  local installed_so='/usr/lib/denial/flutter/lib/libflutter_engine.so'
+  [[ -f "$installed_so" ]] || die "missing $installed_so"
+  [[ "$(file_sha256 "$installed_so")" == "$(expected_engine_sha256)" ]] \
+    || die "installed libflutter_engine.so SHA-256 does not match repo lock"
+  printf 'ok  %-18s %s (%.12s...)\n' 'flutter engine' "$installed_so" "$(expected_engine_sha256)"
+
+  local bin
+  for bin in /usr/bin/deniald /usr/bin/denialctl /usr/bin/denial-portal /usr/bin/denial-settings /usr/bin/denial-polkit-agent /usr/bin/denial-plugins; do
+    [[ -x "$bin" ]] || die "missing executable: $bin"
+    printf 'ok  %-18s %s\n' "$(basename -- "$bin")" "$bin"
+  done
+
+  info "Running denial-session --check..."
+  /usr/bin/denial-session --check
+}
+
+usage() {
+  cat <<'EOF'
+Usage: tools/denial-custom COMMAND [OPTIONS]
+
+Commands:
+  setup-kit             Download/verify official engine & prebuilt Flutter kit
+  build [TARGET...]     Build locally: --all (default), --compositor, --shell,
+                        --settings, --kit, --release-lto
+  deb [--fast|--xz]     Package denial + denial-plugin-manager .deb with
+                        Name=Denial-Hachimi2333 and retain history for rollback
+  install               Install latest local .deb packages via sudo apt
+  reload-shell          Send SIGUSR1 to running deniald to hot-reload Flutter shell
+  rollback [VERSION]    List retained .deb versions or roll back to VERSION
+  sync-upstream         Fast-forward main from upstream/main, merge into custom,
+                        and subtree-sync vendor/denial-apps & vendor/gpui-touch
+  check                 Verify installed binaries, engine SHA-256, desktop entry,
+                        and run denial-session --check
+EOF
+}
+
+case "${1:-}" in
+  setup-kit) shift; setup_kit "$@" ;;
+  build) shift; cmd_build "$@" ;;
+  deb) shift; cmd_deb "$@" ;;
+  install) shift; cmd_install "$@" ;;
+  reload-shell) shift; cmd_reload_shell "$@" ;;
+  rollback) shift; cmd_rollback "$@" ;;
+  sync-upstream) shift; cmd_sync_upstream "$@" ;;
+  check) shift; cmd_check "$@" ;;
+  -h | --help | help | '') usage ;;
+  *) die "unknown command: $1 (try '$0 help')" ;;
+esac
