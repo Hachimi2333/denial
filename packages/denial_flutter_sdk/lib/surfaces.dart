@@ -14,7 +14,8 @@ import 'settings.dart';
 
 export 'panels.dart' show PanelEdge;
 export 'services.dart' show ShellServices;
-export 'settings.dart' show ShellLayoutSettings, ShellSettings;
+export 'settings.dart'
+    show ShellLayoutSettings, ShellSettings, TaskbarIconAlignment;
 export 'src/models/display_layout.dart' show DisplayOutput;
 export 'src/widgets/shell_scale_viewport.dart'
     show ShellScaleViewport, shellScaleMediaQuery;

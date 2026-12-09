@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/platform.dart';
 import 'package:denial_flutter_sdk/shell_theme.dart';
 import 'package:denial_flutter_sdk/state.dart' show denialBridgeProvider;
@@ -14,6 +15,7 @@ import 'caption_button.dart';
 import 'double_click.dart';
 import 'frame_colors.dart';
 import 'resize_zone.dart';
+import 'title_bar_menu.dart';
 
 /// One window's frame: the border, and a title bar with the application's
 /// icon, the title and the caption buttons.
@@ -58,6 +60,19 @@ class _WindowsWindowFrameState extends ConsumerState<WindowsWindowFrame> {
 
   void _titlePressed(PointerDownEvent event) {
     final mouse = event.kind == PointerDeviceKind.mouse;
+    if (mouse && event.buttons == kSecondaryMouseButton) {
+      ref
+          .read(titleBarMenuProvider.notifier)
+          .open(
+            TitleBarMenuRequest(
+              window: _window,
+              maximized: widget.frame.maximized,
+              globalPosition: event.position,
+            ),
+          );
+      return;
+    }
+    ref.read(titleBarMenuProvider.notifier).dismiss();
     if (mouse && event.buttons != kPrimaryMouseButton) {
       return;
     }
@@ -158,7 +173,7 @@ class _WindowsWindowFrameState extends ConsumerState<WindowsWindowFrame> {
                     ),
                     CaptionButton(
                       glyph: CaptionGlyph.minimize,
-                      label: 'Minimize',
+                      label: context.l10n.windowMenuMinimize,
                       colors: colors,
                       onPressed: () => _bridge.minimizeWindow(_window),
                     ),
@@ -166,13 +181,15 @@ class _WindowsWindowFrameState extends ConsumerState<WindowsWindowFrame> {
                       glyph: frame.maximized
                           ? CaptionGlyph.restore
                           : CaptionGlyph.maximize,
-                      label: frame.maximized ? 'Restore' : 'Maximize',
+                      label: frame.maximized
+                          ? context.l10n.windowMenuRestore
+                          : context.l10n.windowMenuMaximize,
                       colors: colors,
                       onPressed: _toggleMaximized,
                     ),
                     CaptionButton(
                       glyph: CaptionGlyph.close,
-                      label: 'Close',
+                      label: context.l10n.windowMenuClose,
                       colors: colors,
                       onPressed: () => _bridge.closeWindow(_window),
                     ),

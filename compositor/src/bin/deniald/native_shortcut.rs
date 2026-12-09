@@ -16,7 +16,7 @@ use tracing::{info, warn};
 use super::keyboard_resize::KeyboardResize;
 use super::window_layout::LayoutDirection;
 
-const SHORTCUT_SCHEMA_VERSION: u64 = 13;
+const SHORTCUT_SCHEMA_VERSION: u64 = 14;
 const OLDEST_SHORTCUT_SCHEMA_VERSION: u64 = 1;
 const MAX_SHORTCUT_FILE_BYTES: usize = 128 * 1024;
 pub(super) const MAX_SHORTCUTS: usize = 256;
@@ -94,8 +94,17 @@ const SHORTCUT_V10_ADDITIONS: &[(&str, ShortcutAction)] = &[
 const SHORTCUT_V13_ADDITIONS: &[(&str, ShortcutAction)] =
     &[("Super+R", ShortcutAction::CyclePresetWindowWidth)];
 
+const SHORTCUT_V14_ADDITIONS: &[(&str, ShortcutAction)] = &[
+    ("Alt+Tab", ShortcutAction::WindowSwitcher),
+    ("Alt+F4", ShortcutAction::CloseWindow),
+    ("Super+I", ShortcutAction::OpenSettings),
+];
+
 const SHORTCUT_V12_PLUGIN_ADDITIONS: &[(&str, &str)] =
     &[("Super+Alt+P", crate::plugin_actions::COLOR_TUNING_ACTION)];
+
+const SHORTCUT_V14_PLUGIN_ADDITIONS: &[(&str, &str)] =
+    &[("Super+D", crate::plugin_actions::SHOW_DESKTOP_ACTION)];
 
 const KEY_ESCAPE: u32 = 1;
 const KEY_BACKSPACE: u32 = 14;
@@ -892,7 +901,7 @@ fn migrate_shortcut_file(file: &mut ShortcutFile) -> Result<Option<usize>, Short
         6 => &[SHORTCUT_V9_ADDITIONS],
         7 => &[SHORTCUT_V9_ADDITIONS],
         8 => &[SHORTCUT_V9_ADDITIONS],
-        9..=12 => &[],
+        9..=13 => &[],
         version => {
             return Err(ShortcutError::Document(format!(
                 "shortcut version {version} is not supported; expected {OLDEST_SHORTCUT_SCHEMA_VERSION}..={SHORTCUT_SCHEMA_VERSION}"
@@ -910,7 +919,7 @@ fn migrate_shortcut_file(file: &mut ShortcutFile) -> Result<Option<usize>, Short
         )));
     }
 
-    // Versions 10 to 12 already applied earlier migrations. Preserve every
+    // Versions 10 to 13 already applied earlier migrations. Preserve every
     // user deletion and remapping; add only what came after.
     let mut changed = 0;
     if file.version >= 10 {
@@ -918,9 +927,15 @@ fn migrate_shortcut_file(file: &mut ShortcutFile) -> Result<Option<usize>, Short
             changed += migrate_launcher_targets(file);
         }
         if file.version < 12 {
-            changed += add_default_plugin_shortcuts(file)?;
+            changed += add_default_plugin_shortcuts(file, SHORTCUT_V12_PLUGIN_ADDITIONS)?;
         }
-        changed += add_default_actions(file, SHORTCUT_V13_ADDITIONS)?;
+        if file.version < 13 {
+            changed += add_default_actions(file, SHORTCUT_V13_ADDITIONS)?;
+        }
+        if file.version < 14 {
+            changed += add_default_actions(file, SHORTCUT_V14_ADDITIONS)?;
+            changed += add_default_plugin_shortcuts(file, SHORTCUT_V14_PLUGIN_ADDITIONS)?;
+        }
         file.version = SHORTCUT_SCHEMA_VERSION;
         file.revision = file.revision.saturating_add(1);
         return Ok(Some(changed));
@@ -949,11 +964,11 @@ fn migrate_shortcut_file(file: &mut ShortcutFile) -> Result<Option<usize>, Short
     for binding in &file.shortcuts {
         configured.insert(parse_shortcut(&binding.shortcut)?);
     }
-    for additions in additions
-        .iter()
-        .copied()
-        .chain([SHORTCUT_V10_ADDITIONS, SHORTCUT_V13_ADDITIONS])
-    {
+    for additions in additions.iter().copied().chain([
+        SHORTCUT_V10_ADDITIONS,
+        SHORTCUT_V13_ADDITIONS,
+        SHORTCUT_V14_ADDITIONS,
+    ]) {
         for &(shortcut, action) in additions {
             let trigger = parse_shortcut(shortcut)?;
             if configured.contains(&trigger) || file.shortcuts.len() == MAX_SHORTCUTS {
@@ -974,7 +989,8 @@ fn migrate_shortcut_file(file: &mut ShortcutFile) -> Result<Option<usize>, Short
         }
     }
     changed += migrate_launcher_targets(file);
-    changed += add_default_plugin_shortcuts(file)?;
+    changed += add_default_plugin_shortcuts(file, SHORTCUT_V12_PLUGIN_ADDITIONS)?;
+    changed += add_default_plugin_shortcuts(file, SHORTCUT_V14_PLUGIN_ADDITIONS)?;
     file.version = SHORTCUT_SCHEMA_VERSION;
     file.revision = file.revision.saturating_add(1);
     Ok(Some(changed))
@@ -1006,13 +1022,16 @@ fn add_default_actions(
 }
 
 /// Binds the default shell actions to triggers the user left free.
-fn add_default_plugin_shortcuts(file: &mut ShortcutFile) -> Result<usize, ShortcutError> {
+fn add_default_plugin_shortcuts(
+    file: &mut ShortcutFile,
+    additions: &[(&str, &str)],
+) -> Result<usize, ShortcutError> {
     let mut configured = HashSet::with_capacity(file.shortcuts.len());
     for binding in &file.shortcuts {
         configured.insert(parse_shortcut(&binding.shortcut)?);
     }
     let mut changed = 0;
-    for &(shortcut, id) in SHORTCUT_V12_PLUGIN_ADDITIONS {
+    for &(shortcut, id) in additions {
         let trigger = parse_shortcut(shortcut)?;
         if configured.contains(&trigger) || file.shortcuts.len() == MAX_SHORTCUTS {
             continue;
@@ -1279,6 +1298,7 @@ fn default_shortcut_file() -> ShortcutFile {
             .chain(SHORTCUT_V9_ADDITIONS.iter().copied())
             .chain(SHORTCUT_V10_ADDITIONS.iter().copied())
             .chain(SHORTCUT_V13_ADDITIONS.iter().copied())
+            .chain(SHORTCUT_V14_ADDITIONS.iter().copied())
             .map(|(shortcut, action)| ShortcutBinding {
                 shortcut: shortcut.to_owned(),
                 target: if action == ShortcutAction::OpenApplications {
@@ -1292,6 +1312,7 @@ fn default_shortcut_file() -> ShortcutFile {
             .chain(
                 SHORTCUT_V12_PLUGIN_ADDITIONS
                     .iter()
+                    .chain(SHORTCUT_V14_PLUGIN_ADDITIONS.iter())
                     .map(|&(shortcut, id)| ShortcutBinding {
                         shortcut: shortcut.to_owned(),
                         target: ShortcutTarget::PluginAction { id: id.into() },
@@ -2094,6 +2115,25 @@ impl ShortcutEngine {
         })
     }
 
+    /// Matches `Shift+<WindowSwitcher>` (for example `Alt+Shift+Tab` or
+    /// `Super+Shift+Tab`) when no explicit shortcut is bound to that chord.
+    fn reverse_window_switcher_modifiers(&self, evdev_keycode: u32) -> Option<u8> {
+        let modifiers = self.active_modifiers();
+        if modifiers & Modifier::Shift.flag() == 0 {
+            return None;
+        }
+        let base_modifiers = modifiers & !Modifier::Shift.flag();
+        self.bindings.iter().find_map(|binding| {
+            (binding.trigger.modifiers == base_modifiers
+                && binding.trigger.key == TriggerKey::Evdev(evdev_keycode)
+                && binding.target
+                    == (ShortcutTarget::DenialAction {
+                        action: ShortcutAction::WindowSwitcher,
+                    }))
+            .then_some(base_modifiers)
+        })
+    }
+
     fn modifier_tap_target(&self, modifier: Modifier) -> Option<ShortcutTarget> {
         self.bindings.iter().find_map(|binding| {
             (binding.trigger.key == TriggerKey::ModifierTap(modifier)
@@ -2210,9 +2250,20 @@ impl ShortcutEngine {
                 ShortcutDisposition::Consume
             };
         }
-        let Some((target, modifiers)) = self.target_for_key(evdev_keycode) else {
-            return ShortcutDisposition::Forward;
-        };
+        let (target, modifiers, reverse_switcher) =
+            if let Some((target, modifiers)) = self.target_for_key(evdev_keycode) {
+                (target, modifiers, false)
+            } else if let Some(modifiers) = self.reverse_window_switcher_modifiers(evdev_keycode) {
+                (
+                    ShortcutTarget::DenialAction {
+                        action: ShortcutAction::WindowSwitcher,
+                    },
+                    modifiers,
+                    true,
+                )
+            } else {
+                return ShortcutDisposition::Forward;
+            };
 
         self.captured_keys.insert(evdev_keycode, target.clone());
         if target
@@ -2236,7 +2287,11 @@ impl ShortcutEngine {
                 ),
             );
         }
-        target.into()
+        if reverse_switcher {
+            ShortcutDisposition::RequestWindowSwitcherPrevious
+        } else {
+            target.into()
+        }
     }
 
     /// A pointer chord such as SUPER+LMB/RMB must suppress the standalone

@@ -26,11 +26,13 @@ class WindowButtons extends ConsumerStatefulWidget {
     required this.monitorId,
     required this.centerX,
     required this.launcher,
+    this.leftAligned = false,
     super.key,
   });
   final int monitorId;
   final double centerX;
   final Widget launcher;
+  final bool leftAligned;
   @override
   ConsumerState<WindowButtons> createState() => _WindowButtonsState();
 }
@@ -246,7 +248,7 @@ class _WindowButtonsState extends ConsumerState<WindowButtons> {
                   errorWidth +
                   (_keys.isEmpty ? 0 : 8 + appWidth);
               final width = math.min(contentWidth, constraints.maxWidth);
-              final left = prefs.leftAligned
+              final left = widget.leftAligned
                   ? 0.0
                   : (widget.centerX - width / 2).clamp(
                       0.0,

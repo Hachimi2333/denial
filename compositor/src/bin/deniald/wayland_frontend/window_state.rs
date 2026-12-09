@@ -767,7 +767,12 @@ impl WaylandFrontend {
         #[cfg(not(feature = "flutter"))]
         let target = restored.geometry;
         let size = super::app_scale::client_size(toplevel.wl_surface(), target.size);
-        toplevel.with_pending_state(|pending| pending.size = Some(size));
+        toplevel.with_pending_state(|pending| {
+            pending.size = Some(size);
+            if restored.state.maximized && !restored.state.fullscreen {
+                pending.states.set(xdg_toplevel::State::Maximized);
+            }
+        });
         let authority = if restored.state.maximized || restored.state.fullscreen {
             WindowGeometryAuthority::Shell
         } else {
@@ -891,31 +896,63 @@ impl WaylandFrontend {
         let center_welcome = center_welcome && !self.window_on_phone(window);
         // Denial's own dialogs float pinned in every layout.
         let center_welcome = center_welcome || super::own_dialogs::from_dialog(&root);
-        let should_place = center_welcome
-            || should_place_auxiliary_toplevel_at_pointer(
-                self.window_has_transient_parent(window),
-                has_same_app_sibling,
-                self.window_is_layout_managed(window),
-            );
+        let restored_position = self
+            .window_record_for_surface(&object_id)
+            .is_some_and(|record| record.restored_position);
+        let client_constrained = ManagedWindow::new(window).is_some_and(|managed| {
+            let state = managed.facts().client_state;
+            state.fullscreen || state.maximized
+        });
+        #[cfg(feature = "flutter")]
+        let on_phone = self.window_on_phone(window);
+        #[cfg(not(feature = "flutter"))]
+        let on_phone = false;
+        let small_auxiliary_sibling = should_place_auxiliary_toplevel_at_pointer(
+            self.window_has_transient_parent(window),
+            has_same_app_sibling,
+            self.window_is_layout_managed(window),
+        ) && committed.size.w < 500
+            && committed.size.h < 420;
+        let center_new_floating = !restored_position
+            && !self.window_has_transient_parent(window)
+            && !self.window_is_layout_managed(window)
+            && !on_phone
+            && !client_constrained;
+        let should_place = center_welcome || small_auxiliary_sibling || center_new_floating;
         self.window_record_for_surface_mut(&object_id)?
             .pending_auxiliary_toplevel_placement = None;
         if !should_place {
             return None;
         }
 
-        let output_geometry = self
+        let output_entry = self
             .outputs
             .iter()
             .find(|output| output.id == pending.output_id)
+            .or_else(|| self.outputs.first());
+        let output_geometry = output_entry
             .map(|output| output.logical_geometry)
             .or_else(|| self.fallback_output_geometry())?;
+        #[cfg(feature = "flutter")]
+        let work_area =
+            self.maximize_work_area(output_entry.map(|output| &output.output), output_geometry);
+        #[cfg(not(feature = "flutter"))]
+        let work_area = output_geometry;
+
         let target = if center_welcome {
-            centered_transient_geometry(committed.size, output_geometry, output_geometry)
-        } else {
+            centered_transient_geometry(committed.size, work_area, work_area)
+        } else if small_auxiliary_sibling {
             clamp_window_geometry(
                 Rectangle::new(pending.pointer_location, committed.size),
-                output_geometry,
+                work_area,
             )
+        } else {
+            #[cfg(feature = "flutter")]
+            let margins = self.frame_for(window);
+            #[cfg(not(feature = "flutter"))]
+            let margins = ShellFrame::NONE;
+            let occupied = self.visible_floating_frame_origins(window, work_area);
+            smart_centered_cascade_geometry(committed.size, margins, work_area, &occupied)
         };
         self.space.relocate_element(window, target.loc);
         self.update_window_output_membership(window);
@@ -928,6 +965,66 @@ impl WaylandFrontend {
             "placed initial floating Wayland toplevel"
         );
         Some(target)
+    }
+
+    pub(super) fn visible_floating_frame_origins(
+        &self,
+        exclude: &Window,
+        work_area: Rectangle<i32, Logical>,
+    ) -> Vec<Point<i32, Logical>> {
+        let mut origins = Vec::new();
+        for candidate in self.space.elements() {
+            if candidate == exclude {
+                continue;
+            }
+            let Some(root) = self.window_root_surface(candidate) else {
+                continue;
+            };
+            if !root.is_alive() {
+                continue;
+            }
+            #[cfg(feature = "flutter")]
+            {
+                if self.surface_is_minimized(&root.id())
+                    || !self
+                        .surface_id(&root)
+                        .is_some_and(|id| self.window_is_on_active_workspace(id))
+                {
+                    continue;
+                }
+                let pres = self.managed_window_presentation(candidate);
+                if pres.fullscreen || pres.maximized {
+                    continue;
+                }
+            }
+            let content = self.window_geometry_target(candidate);
+            if content.size.w <= 0 || content.size.h <= 0 {
+                continue;
+            }
+            #[cfg(feature = "flutter")]
+            let margins = self.frame_for(candidate);
+            #[cfg(not(feature = "flutter"))]
+            let margins = ShellFrame::NONE;
+            let frame = super::window_management::shell_frame_geometry(content, margins);
+            if frame.overlaps(work_area) {
+                origins.push(frame.loc);
+            }
+        }
+        origins
+    }
+
+    pub(super) fn smart_cascade_floating_geometry(
+        &self,
+        window: &Window,
+        size: Size<i32, Logical>,
+        work_area: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        #[cfg(feature = "flutter")]
+        let margins = self.frame_for(window);
+        #[cfg(not(feature = "flutter"))]
+        let margins = ShellFrame::NONE;
+        let occupied = self.visible_floating_frame_origins(window, work_area);
+        smart_centered_cascade_geometry(size, margins, work_area, &occupied)
     }
 
     pub(super) fn remember_window_geometry(
@@ -1292,6 +1389,13 @@ impl WaylandFrontend {
             !facts.override_redirect
                 && !facts.client_state.fullscreen
                 && !facts.client_state.maximized
+        })
+    }
+
+    pub(crate) fn window_accepts_pending_move_restore_updates(&self, window: &Window) -> bool {
+        ManagedWindow::new(window).is_some_and(|managed| {
+            let facts = managed.facts();
+            !facts.override_redirect && !facts.client_state.fullscreen
         })
     }
 
@@ -1803,5 +1907,132 @@ impl WaylandFrontend {
             // final safety net so surviving tiles still receive their resize.
             self.arrange_layout_windows();
         }
+    }
+}
+
+/// Centers a newly opened floating window inside `work_area` (accounting for
+/// its outer frame margins) and diagonally cascades away from any existing
+/// floating window whose frame top-left occupies nearly the same spot.
+pub(super) fn smart_centered_cascade_geometry(
+    content_size: Size<i32, Logical>,
+    margins: ShellFrame,
+    work_area: Rectangle<i32, Logical>,
+    occupied_frame_origins: &[Point<i32, Logical>],
+) -> Rectangle<i32, Logical> {
+    const CASCADE_STEP: i32 = 32;
+    const COLLISION_DISTANCE: i32 = 24;
+    const MAX_ATTEMPTS: usize = 16;
+
+    let frame_w = content_size.w.max(1).saturating_add(margins.width());
+    let frame_h = content_size.h.max(1).saturating_add(margins.height());
+    let max_x = work_area
+        .loc
+        .x
+        .saturating_add(work_area.size.w.saturating_sub(frame_w).max(0));
+    let max_y = work_area
+        .loc
+        .y
+        .saturating_add(work_area.size.h.saturating_sub(frame_h).max(0));
+
+    let base_x = work_area
+        .loc
+        .x
+        .saturating_add((work_area.size.w - frame_w) / 2)
+        .clamp(work_area.loc.x, max_x);
+    let base_y = work_area
+        .loc
+        .y
+        .saturating_add((work_area.size.h - frame_h) / 2)
+        .clamp(work_area.loc.y, max_y);
+
+    let mut x = base_x;
+    let mut y = base_y;
+    let mut wrapped_row = 0i32;
+
+    let collides = |cx: i32, cy: i32| {
+        occupied_frame_origins.iter().any(|origin| {
+            (origin.x - cx).abs() < COLLISION_DISTANCE && (origin.y - cy).abs() < COLLISION_DISTANCE
+        })
+    };
+
+    for _ in 0..MAX_ATTEMPTS {
+        if !collides(x, y) {
+            break;
+        }
+        let next_x = x.saturating_add(CASCADE_STEP);
+        let next_y = y.saturating_add(CASCADE_STEP);
+        if next_x <= max_x && next_y <= max_y {
+            x = next_x;
+            y = next_y;
+        } else {
+            wrapped_row = wrapped_row.saturating_add(1);
+            let wrap_margin = 24;
+            x = work_area
+                .loc
+                .x
+                .saturating_add(wrap_margin)
+                .saturating_add(wrapped_row.saturating_mul(CASCADE_STEP))
+                .clamp(work_area.loc.x, max_x);
+            y = work_area
+                .loc
+                .y
+                .saturating_add(wrap_margin)
+                .clamp(work_area.loc.y, max_y);
+        }
+    }
+
+    let frame = Rectangle::new(Point::from((x, y)), Size::from((frame_w, frame_h)));
+    super::window_management::shell_content_geometry(frame, margins)
+}
+
+#[cfg(test)]
+mod smart_cascade_tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new(Point::from((x, y)), Size::from((w, h)))
+    }
+
+    #[test]
+    fn centers_first_window_and_cascades_subsequent_windows_inside_work_area() {
+        let work = rect(0, 33, 1920, 995);
+        let margins = ShellFrame {
+            left: 1,
+            top: 40,
+            right: 1,
+            bottom: 1,
+        };
+        let first = smart_centered_cascade_geometry(Size::from((800, 600)), margins, work, &[]);
+        let first_frame = super::super::window_management::shell_frame_geometry(first, margins);
+        assert_eq!(first_frame.loc, Point::from((559, 210)));
+        assert_eq!(first.size, Size::from((800, 600)));
+
+        let second = smart_centered_cascade_geometry(
+            Size::from((800, 600)),
+            margins,
+            work,
+            &[first_frame.loc],
+        );
+        let second_frame = super::super::window_management::shell_frame_geometry(second, margins);
+        assert_eq!(second_frame.loc, Point::from((591, 242)));
+        assert!(second_frame.loc.y >= work.loc.y);
+        assert!(second_frame.loc.y + second_frame.size.h <= work.loc.y + work.size.h);
+    }
+
+    #[test]
+    fn wraps_cleanly_when_cascade_reaches_work_area_edge() {
+        let work = rect(0, 33, 1000, 700);
+        let margins = ShellFrame::NONE;
+        let first = smart_centered_cascade_geometry(Size::from((900, 650)), margins, work, &[]);
+        assert_eq!(first.loc, Point::from((50, 58)));
+        let second = smart_centered_cascade_geometry(
+            Size::from((900, 650)),
+            margins,
+            work,
+            &[first.loc],
+        );
+        assert!(second.loc.x >= work.loc.x && second.loc.x + second.size.w <= 1000);
+        assert!(second.loc.y >= work.loc.y && second.loc.y + second.size.h <= 733);
+        assert_ne!(second.loc, first.loc);
     }
 }

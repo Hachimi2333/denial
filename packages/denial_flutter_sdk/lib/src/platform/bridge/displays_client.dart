@@ -92,7 +92,7 @@ final class BridgeDisplaysClient {
         systemBarMonitorIds: <int>[primary.monitorId],
         systemBarSide: SystemBarSide.top,
         systemBarThickness: 32.0,
-        maximizePadding: 10.0,
+        maximizePadding: 0.0,
         outputs: outputs,
       );
       if (!_displayLayouts.isClosed) {

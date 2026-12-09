@@ -1336,6 +1336,7 @@ fn build_ui_workspace_template(
         "packages/denial_sdk",
         "packages/denial_flutter_sdk",
         "plugins/denial_top_bar",
+        "plugins/denial_taskbar",
         "plugins/denial_desktop",
         "plugins/denial_launcher",
         "plugins/denial_clock",

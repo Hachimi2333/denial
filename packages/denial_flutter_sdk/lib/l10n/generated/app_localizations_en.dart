@@ -5534,4 +5534,19 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get triggerPointsReset => 'Clear both';
+
+  @override
+  String get showDesktopAction => 'Show desktop';
+
+  @override
+  String get windowMenuRestore => 'Restore';
+
+  @override
+  String get windowMenuMaximize => 'Maximize';
+
+  @override
+  String get windowMenuMinimize => 'Minimize';
+
+  @override
+  String get windowMenuClose => 'Close';
 }

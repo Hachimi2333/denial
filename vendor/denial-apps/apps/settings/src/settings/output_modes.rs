@@ -88,6 +88,7 @@ const TRANSFORMS: &[(&str, &str)] = &[
     ("flipped-270", "Flipped 270°"),
 ];
 
+#[allow(dead_code)]
 const AXES: &[(&str, &str)] = &[
     ("auto", "Automatic"),
     ("horizontal", "Horizontal"),
@@ -331,23 +332,6 @@ impl Settings {
                         edit,
                         cx,
                         |this, _, cx| this.choose_output_words("Rotation", TRANSFORMS, false, cx),
-                    ));
-            }
-            if capabilities.scrolling_layout_axis {
-                individual = individual
-                    .child(self.separator(0.))
-                    .child(self.output_option(
-                        "output-axis",
-                        "Scrolling layout axis",
-                        option_label(
-                            AXES,
-                            output.scrolling_layout_axis.as_deref().unwrap_or("auto"),
-                        ),
-                        edit,
-                        cx,
-                        |this, _, cx| {
-                            this.choose_output_words("Scrolling layout axis", AXES, true, cx)
-                        },
                     ));
             }
             if capabilities.adaptive_sync && output.adaptive_sync_supported {

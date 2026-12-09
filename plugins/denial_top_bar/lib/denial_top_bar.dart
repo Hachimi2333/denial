@@ -23,14 +23,14 @@ final class TopBarPlugin implements ShellSurface {
   @override
   ShellSurfacePlacement? place(ShellSurfaceEnvironment environment) {
     final layout = environment.settings.layout;
-    if (layout.systemBarSide == PanelEdge.hidden ||
+    if (!layout.topBarEnabled ||
         !environment.outputSelected(layout.systemBarOutputNames)) {
       return null;
     }
     return ShellSurfacePlacement(
       bounds: ShellSurfacePlacement.edgeBounds(
         environment.output.logicalRect,
-        layout.systemBarSide ?? PanelEdge.top,
+        PanelEdge.top,
         layout.systemBarThickness,
       ),
       visible:
@@ -46,8 +46,7 @@ final class TopBarPlugin implements ShellSurface {
   Widget build(BuildContext context, {required ShellSurfaceContext surface}) =>
       DesktopSystemBar(
         monitorId: surface.environment.output.monitorId,
-        side:
-            surface.environment.settings.layout.systemBarSide ?? PanelEdge.top,
+        side: PanelEdge.top,
         services: surface.services,
       );
 }
@@ -57,10 +56,10 @@ final class TopBarWorkArea implements ShellWorkArea {
   const TopBarWorkArea();
   @override
   ShellWorkAreaReservation? reserve(ShellLayoutSettings settings) =>
-      settings.systemBarSide == PanelEdge.hidden
+      !settings.topBarEnabled
       ? null
       : ShellWorkAreaReservation(
-          edge: settings.systemBarSide ?? PanelEdge.top,
+          edge: PanelEdge.top,
           thickness: settings.systemBarThickness,
           outputNames: settings.systemBarOutputNames,
         );

@@ -4,6 +4,8 @@ plugins:
     default: true
   - path: denial_top_bar
     default: true
+  - path: denial_taskbar
+    default: true
   - path: denial_launcher
     default: true
   - path: denial_clock

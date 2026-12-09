@@ -1445,7 +1445,7 @@ class DenialWireCodec {
           monitorId < 0 ||
           workspaceId == -1 ||
           rawPhase > 2 ||
-          rawChange > 2 ||
+          rawChange >= DenialWindowPlacementChange.values.length ||
           !x.isFinite ||
           !y.isFinite ||
           !width.isFinite ||

@@ -48,8 +48,11 @@ List<Widget> buildDesktopWindowLayers({
   Map<int, Rect> overviewEntryFrames = const <int, Rect>{},
   Map<int, Rect> overviewDepartingFrames = const <int, Rect>{},
   Map<int, List<DenialWindow>> heldLayers = const <int, List<DenialWindow>>{},
+  int? snapPreviewWindowId,
+  Widget? snapPreviewLayer,
 }) {
   final layers = <Widget>[];
+  var snapPreviewInserted = false;
   for (final placement in placements) {
     final overview = desktop.isInOverview(placement.objectId);
     // Windows of other workspaces leave a closing workspace overview with the
@@ -176,6 +179,13 @@ List<Widget> buildDesktopWindowLayers({
     final held = desktopWidget || departing
         ? const <DenialWindow>[]
         : heldLayers[placement.objectId] ?? const <DenialWindow>[];
+    if (!snapPreviewInserted &&
+        snapPreviewLayer != null &&
+        snapPreviewWindowId != null &&
+        window.windowId == snapPreviewWindowId) {
+      layers.add(Positioned.fill(child: snapPreviewLayer));
+      snapPreviewInserted = true;
+    }
     // A plugin's frame takes presses on a band around a resting window. It
     // lies under the window and over everything below it.
     final frameReach = placement.frameReach;
@@ -245,6 +255,9 @@ List<Widget> buildDesktopWindowLayers({
         ),
       );
     }
+  }
+  if (!snapPreviewInserted && snapPreviewLayer != null) {
+    layers.add(Positioned.fill(child: snapPreviewLayer));
   }
   return layers;
 }

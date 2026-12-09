@@ -1090,8 +1090,8 @@ fn apply_placement(
             WindowPlacementChange::Resize => {
                 apply_layout_resize_placement(state, &window, phase, geometry)
             }
-            WindowPlacementChange::LayoutPreview => {
-                unreachable!("touch gestures do not emit layout previews")
+            WindowPlacementChange::LayoutPreview | WindowPlacementChange::SnapPreview => {
+                unreachable!("touch gestures do not emit layout or snap previews")
             }
         }
         return;

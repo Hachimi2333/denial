@@ -7,6 +7,8 @@ pub const MAX_CATALOG_BYTES: usize = 128 * 1024;
 pub const LEGACY_LAUNCHER_ACTION: &str = "denial_launcher.openApplications";
 /// The shell action that shows the color tuning editor.
 pub const COLOR_TUNING_ACTION: &str = "denial_desktop.colorTuning";
+/// The shell action that toggles Show Desktop (Win+D / taskbar button).
+pub const SHOW_DESKTOP_ACTION: &str = "denial_desktop.showDesktop";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

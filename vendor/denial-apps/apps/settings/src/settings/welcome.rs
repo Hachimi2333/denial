@@ -19,13 +19,12 @@ use super::shortcuts::{action_label, list};
 use crate::denial::{self, Appearance};
 
 /// The steps, as the strip at the top names them.
-const STEPS: [&str; 5] = ["Welcome", "Shortcuts", "Layout", "Appearance", "Support"];
+const STEPS: [&str; 4] = ["Welcome", "Shortcuts", "Appearance", "Support"];
 
 /// Each step's scroll position, by its own key.
-const SCROLLS: [&str; 5] = [
+const SCROLLS: [&str; 4] = [
     "welcome-start",
     "welcome-shortcuts",
-    "welcome-layout",
     "welcome-appearance",
     "welcome-support",
 ];
@@ -36,28 +35,6 @@ const WORDMARK: f32 = 240.0;
 
 /// A command at the bottom is this wide at most.
 const COMMAND: f32 = 240.0;
-
-/// What a window does with the others, and what it is called in the settings.
-const LAYOUTS: [(&str, Icon, &str, &str); 3] = [
-    (
-        "stacking",
-        Icon::Copy,
-        "Stacking",
-        "Place and overlap windows freely.",
-    ),
-    (
-        "dwindle",
-        Icon::Gridlines,
-        "Tiling",
-        "Windows tile into a balanced, branching layout.",
-    ),
-    (
-        "scrolling",
-        Icon::Layout,
-        "Scrolling",
-        "A flowing strip of windows with room to keep going.",
-    ),
-];
 
 const MATERIALS: [(&str, &str); 3] = [("glass", "Glass"), ("blur", "Blur"), ("off", "None")];
 
@@ -76,21 +53,6 @@ const WORKSPACES: [&str; 4] = [
     "nextWorkspace",
     "moveToPreviousWorkspace",
     "moveToNextWorkspace",
-];
-
-const TILING: [&str; 12] = [
-    "resizeShrinkWidth",
-    "resizeGrowWidth",
-    "resizeShrinkHeight",
-    "resizeGrowHeight",
-    "swapLeft",
-    "swapRight",
-    "swapUp",
-    "swapDown",
-    "focusLeft",
-    "focusRight",
-    "focusUp",
-    "focusDown",
 ];
 
 /// Where the tour is.
@@ -119,8 +81,7 @@ impl Settings {
         let parts = match step {
             0 => self.welcome_start(),
             1 => self.welcome_shortcuts(),
-            2 => self.welcome_windows(cx),
-            3 => self.welcome_look(cx),
+            2 => self.welcome_look(cx),
             _ => self.welcome_support(cx),
         };
         let page = div()
@@ -253,9 +214,8 @@ impl Settings {
                 .child(self.wordmark(WORDMARK)),
             self.welcome_intro(
                 "Welcome to Denial",
-                "Make yourself at home. We will walk through the essential shortcuts, help \
-                 you choose a window layout, and make the desktop feel like yours. You can \
-                 change these preferences later in Settings.",
+                "Make yourself at home. We will walk through the essential shortcuts and make \
+                 the desktop feel like yours. You can change these preferences later in Settings.",
             ),
         ]
     }
@@ -377,16 +337,6 @@ impl Settings {
                  these bindings.",
             ));
         }
-        parts.push(self.chip_row("Tiling and keyboard control"));
-        parts.push(
-            self.welcome_bindings(
-                "tiling",
-                TILING
-                    .iter()
-                    .map(|action| Self::welcome_binding(snapshot, action))
-                    .collect(),
-            ),
-        );
         parts
     }
 
@@ -423,45 +373,6 @@ impl Settings {
             .row(id, glyph, title, detail.map(say), ends)
             .child(mark);
         self.live(row, true, cx, move |this, _, cx| choose(this, cx))
-    }
-
-    fn welcome_windows(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        let layout = self
-            .kept("layout.windowLayout")
-            .and_then(Value::as_str)
-            .unwrap_or("stacking")
-            .to_owned();
-        let choices = self.rows_island(
-            LAYOUTS.iter(),
-            0.,
-            |&(value, glyph, title, detail), ends| {
-                self.welcome_choice(
-                    value,
-                    Some(glyph),
-                    title,
-                    Some(detail),
-                    layout == value,
-                    ends,
-                    cx,
-                    move |this, cx| {
-                        this.change(
-                            "Windows",
-                            move |document| {
-                                denial::put(document, "layout.windowLayout", json!(value))
-                            },
-                            cx,
-                        );
-                    },
-                )
-            },
-        );
-        vec![
-            self.welcome_intro(
-                "Make room for the way you work.",
-                "Try a choice. Your desktop changes immediately.",
-            ),
-            choices,
-        ]
     }
 
     fn welcome_look(&self, cx: &mut Context<Self>) -> Vec<Div> {

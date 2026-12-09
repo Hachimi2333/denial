@@ -5266,4 +5266,19 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get triggerPointsReset => '全部清除';
+
+  @override
+  String get showDesktopAction => '显示桌面';
+
+  @override
+  String get windowMenuRestore => '还原';
+
+  @override
+  String get windowMenuMaximize => '最大化';
+
+  @override
+  String get windowMenuMinimize => '最小化';
+
+  @override
+  String get windowMenuClose => '关闭';
 }

@@ -1272,12 +1272,18 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
     // This is compositor-owned geometry. Mirror it exactly, including
     // intentional off-screen popup animation, rather than applying another
     // Flutter-side placement policy.
+    final nextMaximized =
+        metadataIsNew &&
+            (_windowLayout != DesktopWindowLayout.scrolling ||
+                _localFlutterWindowIds.contains(objectId))
+        ? false
+        : placement.maximized;
     final frame = geometryIsNew
         ? _initialFrame(
             event.contentRect,
             serverSideDecorated: placement.serverSideDecorated,
             clientTitleBar: placement.clientTitleBar,
-            maximized: placement.maximized,
+            maximized: nextMaximized,
             serverFrameWhileMaximized: placement.serverFrameWhileMaximized,
             monitorId: metadataIsNew ? event.monitorId : placement.monitorId,
           )
@@ -1287,12 +1293,7 @@ class DesktopWorkspaceController extends Notifier<DesktopWorkspaceState> {
       monitorId: metadataIsNew ? event.monitorId : placement.monitorId,
       workspaceId: metadataIsNew ? event.workspaceId : placement.workspaceId,
       minimized: metadataIsNew ? false : placement.minimized,
-      maximized:
-          metadataIsNew &&
-              (_windowLayout != DesktopWindowLayout.scrolling ||
-                  _localFlutterWindowIds.contains(objectId))
-          ? false
-          : placement.maximized,
+      maximized: nextMaximized,
       fullscreen: metadataIsNew ? false : placement.fullscreen,
       dragging: dragging,
       resizing: resizing,

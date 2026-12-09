@@ -4,12 +4,14 @@ use super::focus::request_keyboard_focus;
 use super::managed_window::{ManagedWindow, set_client_title_bar};
 use super::window_management::{
     ManagedClientStateRequest, activate_window, apply_managed_client_state_request,
-    managed_client_grab_allowed,
+    managed_client_grab_allowed, managed_client_move_allowed,
 };
 #[cfg(feature = "flutter")]
 use super::window_management::{
-    activate_topmost_window, apply_managed_minimize, queue_client_window_placement_for_monitor,
-    queue_restored_window_state, queue_window_placement, release_window_focus,
+    MOVE_UNMAXIMIZE_DRAG_THRESHOLD, activate_topmost_window, apply_managed_minimize,
+    commit_pending_move_restore, prepare_pending_move_restore,
+    queue_client_window_placement_for_monitor, queue_restored_window_state, queue_window_placement,
+    release_window_focus,
 };
 use super::*;
 use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
@@ -1170,12 +1172,24 @@ mod decoration_mode_tests {
     use super::*;
 
     #[test]
-    fn a_client_asking_for_client_side_draws_its_title_bar() {
+    fn a_client_asking_for_client_side_gets_client_side_and_draws_its_title_bar() {
+        assert_eq!(
+            negotiated_decoration_mode(Some(XdgDecorationMode::ClientSide)),
+            XdgDecorationMode::ClientSide
+        );
         assert!(client_draws_title_bar(Some(XdgDecorationMode::ClientSide)));
     }
 
     #[test]
-    fn every_other_client_gets_the_shell_title_bar() {
+    fn server_side_and_unset_clients_get_the_shell_title_bar() {
+        assert_eq!(
+            negotiated_decoration_mode(Some(XdgDecorationMode::ServerSide)),
+            XdgDecorationMode::ServerSide
+        );
+        assert_eq!(
+            negotiated_decoration_mode(None),
+            XdgDecorationMode::ServerSide
+        );
         assert!(!client_draws_title_bar(Some(XdgDecorationMode::ServerSide)));
         assert!(!client_draws_title_bar(None));
     }
@@ -2251,7 +2265,7 @@ impl XdgShellHandler for RuntimeState {
         let Some(window) = window else {
             return;
         };
-        if !managed_client_grab_allowed(self, &window) {
+        if !managed_client_move_allowed(self, &window) {
             warn!("ignored managed-window move while its geometry is constrained");
             return;
         }
@@ -2277,18 +2291,64 @@ impl XdgShellHandler for RuntimeState {
             .space
             .element_location(&window)
             .unwrap_or_default();
+        let pointer = seat.get_pointer().expect("seat has no pointer");
         #[cfg(feature = "flutter")]
         {
             let geometry = self.frontend().window_geometry_target(&window);
-            queue_window_placement(
+            let mut pending_restore = prepare_pending_move_restore(self.frontend(), &window);
+            let mut grab_location = initial_location;
+            let mut grab_start_data = start_data;
+            let mut pre_drag_normal = pending_restore
+                .map(|pending| pending.normal_geometry)
+                .or(Some(geometry));
+            let current_pointer = pointer.current_location();
+            let already_moved = {
+                let delta = current_pointer - grab_start_data.location;
+                delta.x.is_finite()
+                    && delta.y.is_finite()
+                    && delta.x.hypot(delta.y) >= MOVE_UNMAXIMIZE_DRAG_THRESHOLD
+            };
+            if already_moved && let Some(pending) = pending_restore.take() {
+                let restored = commit_pending_move_restore(
+                    self,
+                    &window,
+                    pending,
+                    grab_start_data.location,
+                    current_pointer,
+                );
+                grab_location = restored.loc;
+                grab_start_data.location = current_pointer;
+                pre_drag_normal = Some(restored);
+                queue_window_placement(
+                    self,
+                    &window,
+                    restored,
+                    WindowPlacementPhase::Begin,
+                    WindowPlacementChange::Move,
+                );
+            } else if pending_restore.is_none() {
+                queue_window_placement(
+                    self,
+                    &window,
+                    geometry,
+                    WindowPlacementPhase::Begin,
+                    WindowPlacementChange::Move,
+                );
+            }
+            pointer.set_grab(
                 self,
-                &window,
-                geometry,
-                WindowPlacementPhase::Begin,
-                WindowPlacementChange::Move,
+                MoveSurfaceGrab::new_with_restore(
+                    grab_start_data,
+                    window,
+                    grab_location,
+                    pending_restore,
+                    pre_drag_normal,
+                ),
+                serial,
+                Focus::Clear,
             );
         }
-        let pointer = seat.get_pointer().expect("seat has no pointer");
+        #[cfg(not(feature = "flutter"))]
         pointer.set_grab(
             self,
             MoveSurfaceGrab::new(start_data, window, initial_location),
@@ -2654,20 +2714,26 @@ impl XdgForeignHandler for RuntimeState {
     }
 }
 
-const fn shell_decoration_mode() -> XdgDecorationMode {
-    // Flutter owns the visible frame, title bar, shadows, and window actions.
-    // Advertising client-side decorations would render a second frame inside
-    // that shell-owned frame, so Denial deliberately keeps one policy for
-    // defaults as well as explicit client requests.
-    XdgDecorationMode::ServerSide
+const fn negotiated_decoration_mode(requested: Option<XdgDecorationMode>) -> XdgDecorationMode {
+    // Follow standard Wayland xdg-decoration semantics: clients that ask for
+    // client-side decorations (such as browsers or custom-titlebar apps) keep
+    // CSD so neither double title bars nor missing title bars occur. Clients
+    // that request server-side decorations or leave the mode unset receive
+    // Denial's built-in server-side title bar.
+    match requested {
+        Some(XdgDecorationMode::ClientSide) => XdgDecorationMode::ClientSide,
+        Some(XdgDecorationMode::ServerSide) | None => XdgDecorationMode::ServerSide,
+        _ => XdgDecorationMode::ServerSide,
+    }
 }
 
-/// Whether a client that asked for `requested` draws its own title bar: one
-/// that asks for client-side decorations, as a browser with its tabs in the
-/// title bar does. The shell then leaves its title bar out and keeps the
-/// rest of its frame.
+/// Whether a client that bound xdg-decoration and asked for `requested` draws
+/// its own title bar.
 const fn client_draws_title_bar(requested: Option<XdgDecorationMode>) -> bool {
-    matches!(requested, Some(XdgDecorationMode::ClientSide))
+    matches!(
+        negotiated_decoration_mode(requested),
+        XdgDecorationMode::ClientSide
+    )
 }
 
 fn configure_shell_decoration(
@@ -2675,9 +2741,10 @@ fn configure_shell_decoration(
     toplevel: &ToplevelSurface,
     requested: Option<XdgDecorationMode>,
 ) {
+    let mode = negotiated_decoration_mode(requested);
     set_client_title_bar(toplevel, client_draws_title_bar(requested));
     toplevel.with_pending_state(|state| {
-        state.decoration_mode = Some(shell_decoration_mode());
+        state.decoration_mode = Some(mode);
     });
     if toplevel.is_initial_configure_sent() {
         toplevel.send_pending_configure();

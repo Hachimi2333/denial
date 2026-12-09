@@ -232,3 +232,30 @@ fn opacity_follows_the_selected_transparency_mode() {
         1.0
     );
 }
+
+#[test]
+fn gtk_settings_ini_adds_or_upgrades_close_only_button_layout_idempotently() {
+    let created = rewrite_gtk_settings_ini("", WINDOWS_GTK_DECORATION_LAYOUT).unwrap();
+    assert_eq!(
+        created,
+        "[Settings]\ngtk-decoration-layout=:minimize,maximize,close\n"
+    );
+    assert!(rewrite_gtk_settings_ini(&created, WINDOWS_GTK_DECORATION_LAYOUT).is_none());
+
+    let existing = "[Settings]\ngtk-theme-name=Adwaita\n\n[Other]\nfoo=bar\n";
+    let updated = rewrite_gtk_settings_ini(existing, WINDOWS_GTK_DECORATION_LAYOUT).unwrap();
+    assert_eq!(
+        updated,
+        "[Settings]\ngtk-theme-name=Adwaita\ngtk-decoration-layout=:minimize,maximize,close\n\n[Other]\nfoo=bar\n"
+    );
+
+    let close_only = "[Settings]\ngtk-decoration-layout=appmenu:close\n";
+    let upgraded = rewrite_gtk_settings_ini(close_only, WINDOWS_GTK_DECORATION_LAYOUT).unwrap();
+    assert_eq!(
+        upgraded,
+        "[Settings]\ngtk-decoration-layout=:minimize,maximize,close\n"
+    );
+
+    let custom = "[Settings]\ngtk-decoration-layout=close,minimize,maximize:\n";
+    assert!(rewrite_gtk_settings_ini(custom, WINDOWS_GTK_DECORATION_LAYOUT).is_none());
+}

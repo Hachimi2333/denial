@@ -820,8 +820,12 @@ pub(super) fn toplevel_has_state(
     })
 }
 
-/// Whether the client draws its own title bar, as it asked with
-/// xdg-decoration (`set_client_title_bar`).
+/// Whether the client draws its own title bar.
+///
+/// Per the xdg-decoration protocol, a Wayland client that never binds
+/// `zxdg_decoration_manager_v1` (such as GTK3/GTK4/Firefox) is assumed to
+/// draw its own client-side decorations. Once a client binds the protocol,
+/// `set_client_title_bar` records the negotiated decoration mode explicitly.
 #[derive(Default)]
 struct ClientTitleBar(AtomicBool);
 
@@ -843,7 +847,7 @@ fn toplevel_draws_title_bar(surface: &ToplevelSurface) -> bool {
         states
             .data_map
             .get::<ClientTitleBar>()
-            .is_some_and(|draws| draws.0.load(Ordering::Relaxed))
+            .map_or(true, |draws| draws.0.load(Ordering::Relaxed))
     })
 }
 

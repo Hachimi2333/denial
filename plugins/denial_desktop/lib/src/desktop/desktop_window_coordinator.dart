@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/state.dart';
 
+import 'desktop_snap_preview.dart';
 import 'desktop_workspace.dart';
 import 'desktop_live_window_placements.dart';
 import '../state/phone_desk.dart';
@@ -63,6 +64,10 @@ final desktopWindowCoordinatorProvider = Provider<void>((ref) {
   var disposed = false;
 
   bool eventIsReady(DenialWindowEvent event) {
+    if (event is DenialWindowPlacementEvent &&
+        event.change == DenialWindowPlacementChange.snapPreview) {
+      return true;
+    }
     final target = ref
         .read(referenceShellProvider)
         .desk
@@ -165,6 +170,10 @@ final desktopWindowCoordinatorProvider = Provider<void>((ref) {
 
   void dispatchWindowEvent(DenialWindowEvent event) {
     switch (event) {
+      case DenialWindowPlacementEvent(
+        change: DenialWindowPlacementChange.snapPreview,
+      ):
+        ref.read(desktopSnapPreviewProvider.notifier).applyEvent(event);
       case DenialWindowPlacementEvent(phase: DenialWindowPlacementPhase.update):
         schedulePlacementUpdate(event);
       case DenialWindowPlacementEvent():
@@ -174,6 +183,12 @@ final desktopWindowCoordinatorProvider = Provider<void>((ref) {
         final pending = placementFrameBatch.remove(event.windowId);
         if (pending != null && event.phase == DenialWindowPlacementPhase.end) {
           processPlacementUpdate(pending);
+        }
+        if (event.phase == DenialWindowPlacementPhase.end &&
+            event.change == DenialWindowPlacementChange.move) {
+          ref
+              .read(desktopSnapPreviewProvider.notifier)
+              .clearForWindow(event.windowId);
         }
         processPlacementBoundary(event);
       case DenialWindowActionEvent():

@@ -262,17 +262,6 @@ impl Settings {
                         |state| &mut state.scroll_speed_factor,
                     ))
                     .child(self.separator(0.))
-                    .child(self.pointer_slider(
-                        "touchpad-swipe",
-                        "Scrolling-layout swipe speed",
-                        pointer.scrolling_layout_swipe_speed_factor,
-                        (0.25, 4.0),
-                        false,
-                        live,
-                        cx,
-                        |state| &mut state.scrolling_layout_swipe_speed_factor,
-                    ))
-                    .child(self.separator(0.))
                     .child(self.live(natural, live, cx, |this, _, cx| {
                         this.edit_pointer(
                             false,

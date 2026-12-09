@@ -86,6 +86,7 @@ export 'src/settings/shell_settings.dart'
         ShellPowerSettings,
         ShellSettings,
         ShellTriggerPoints,
+        TaskbarIconAlignment,
         WorkspaceSwitchingOrientation,
         applicationEnvironmentMaximumDesktopFileIdBytes,
         applicationEnvironmentMaximumNameBytes,

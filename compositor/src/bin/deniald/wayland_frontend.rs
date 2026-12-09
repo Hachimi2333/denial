@@ -320,9 +320,11 @@ use topology::{
 use window_management::{ShellFrame, ShellFrames};
 #[cfg(feature = "flutter")]
 pub(super) use window_management::{
-    apply_window_commands, finalize_topology_window_reconciliation, finish_desk_window_drag,
-    queue_local_flutter_window_placement, queue_transient_window_placement, queue_window_placement,
-    refuse_window_commands, synchronize_over_lock_window,
+    MOVE_UNMAXIMIZE_DRAG_THRESHOLD, PendingMoveRestore, SnapZoneTarget, apply_aero_snap,
+    apply_window_commands, commit_pending_move_restore, detect_snap_zone_for_window,
+    finalize_topology_window_reconciliation, finish_desk_window_drag,
+    queue_local_flutter_window_placement, queue_snap_preview, queue_transient_window_placement,
+    queue_window_placement, refuse_window_commands, synchronize_over_lock_window,
 };
 #[cfg(feature = "flutter")]
 use window_management::{shell_content_geometry, shell_frame_geometry};

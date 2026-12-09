@@ -5,6 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use tracing::warn;
 
 const BEGIN: &str = "# BEGIN Denial managed appearance";
 const END: &str = "# END Denial managed appearance";
+const WINDOWS_GTK_DECORATION_LAYOUT: &str = ":minimize,maximize,close";
 
 pub(super) struct ApplicationTheming(Sender<Theme>);
 
@@ -31,6 +33,7 @@ impl ApplicationTheming {
         let worker = std::thread::Builder::new()
             .name("application-theming".into())
             .spawn(move || {
+                sync_gtk_button_layout(&config, &path);
                 while let Ok(mut theme) = receiver.recv() {
                     // Coalesce slider commits; never perform file IO on the compositor loop.
                     while let Ok(next) = receiver.recv_timeout(Duration::from_millis(150)) {
@@ -184,12 +187,139 @@ fn rewrite_kitty(existing: &str, theme: Theme) -> io::Result<Option<String>> {
     Ok(Some(result))
 }
 
+fn sync_gtk_button_layout(config: &Path, search_path: &OsStr) {
+    for relative in ["gtk-3.0/settings.ini", "gtk-4.0/settings.ini"] {
+        if let Err(error) = sync_gtk_settings_ini(&config.join(relative)) {
+            warn!(%error, file = relative, "could not synchronize GTK decoration layout");
+        }
+    }
+    sync_gnome_wm_button_layout_gsettings(search_path);
+}
+
+fn sync_gtk_settings_ini(path: &Path) -> io::Result<()> {
+    let target = match fs::symlink_metadata(path) {
+        Ok(_) => fs::canonicalize(path)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
+        Err(error) => return Err(error),
+    };
+    let existing = match fs::read_to_string(&target) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    if let Some(updated) = rewrite_gtk_settings_ini(&existing, WINDOWS_GTK_DECORATION_LAYOUT) {
+        write_config(&target, &updated)?;
+    }
+    Ok(())
+}
+
+/// Ensures `[Settings]` sets `gtk-decoration-layout` when absent or still set
+/// to GNOME's close-only default, preserving custom user layouts and every
+/// other key in the file.
+fn rewrite_gtk_settings_ini(existing: &str, desired_layout: &str) -> Option<String> {
+    let mut lines: Vec<String> = existing.lines().map(ToOwned::to_owned).collect();
+    let mut in_settings = false;
+    let mut settings_header_index: Option<usize> = None;
+    let mut settings_end_index: Option<usize> = None;
+
+    for (index, line) in lines.iter_mut().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_settings && settings_end_index.is_none() {
+                settings_end_index = Some(index);
+            }
+            in_settings = trimmed == "[Settings]";
+            if in_settings && settings_header_index.is_none() {
+                settings_header_index = Some(index);
+            }
+            continue;
+        }
+        if !in_settings || trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';')
+        {
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once('=')
+            && key.trim() == "gtk-decoration-layout"
+        {
+            let value = value.trim();
+            if value == desired_layout {
+                return None;
+            }
+            if is_close_only_button_layout(value) {
+                *line = format!("gtk-decoration-layout={desired_layout}");
+                return Some(format!("{}\n", lines.join("\n")));
+            }
+            // Respect explicit custom layouts (for example macOS-left controls).
+            return None;
+        }
+    }
+
+    let entry = format!("gtk-decoration-layout={desired_layout}");
+    if let Some(header) = settings_header_index {
+        let insert_at = settings_end_index.unwrap_or(lines.len());
+        let mut insert_pos = insert_at;
+        while insert_pos > header + 1 && lines[insert_pos - 1].trim().is_empty() {
+            insert_pos -= 1;
+        }
+        lines.insert(insert_pos, entry);
+        Some(format!("{}\n", lines.join("\n")))
+    } else if lines.is_empty() {
+        Some(format!("[Settings]\n{entry}\n"))
+    } else {
+        if !lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push("[Settings]".to_owned());
+        lines.push(entry);
+        Some(format!("{}\n", lines.join("\n")))
+    }
+}
+
+fn is_close_only_button_layout(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_matches('\'').trim_matches('"').trim();
+    matches!(trimmed, "appmenu:close" | ":close" | "menu:close" | "icon:close")
+}
+
+fn sync_gnome_wm_button_layout_gsettings(search_path: &OsStr) {
+    if !executable_on_path("gsettings", search_path) {
+        return;
+    }
+    let Ok(output) = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.wm.preferences", "button-layout"])
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let current = String::from_utf8_lossy(&output.stdout);
+    if !is_close_only_button_layout(&current) {
+        return;
+    }
+    if let Err(error) = Command::new("gsettings")
+        .args([
+            "set",
+            "org.gnome.desktop.wm.preferences",
+            "button-layout",
+            WINDOWS_GTK_DECORATION_LAYOUT,
+        ])
+        .status()
+    {
+        warn!(%error, "could not update GNOME button-layout gsetting");
+    }
+}
+
 fn write_config(path: &Path, text: &str) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("config has no parent"))?;
     fs::create_dir_all(parent)?;
-    let temporary = parent.join(format!(".kitty.conf.denial-{}.tmp", std::process::id()));
+    let file_name = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("config");
+    let temporary = parent.join(format!(".{file_name}.denial-{}.tmp", std::process::id()));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

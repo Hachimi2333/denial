@@ -27,7 +27,7 @@ use super::window_layout::{
     DEFAULT_SCROLLING_COLUMN_FRACTION, MIN_SCROLLING_COLUMN_FRACTION, WindowLayoutKind,
 };
 
-pub(super) const SETTINGS_SCHEMA_VERSION: u64 = 30;
+pub(super) const SETTINGS_SCHEMA_VERSION: u64 = 31;
 pub(super) const MIN_WORKSPACE_COUNT: u8 = 2;
 pub(super) const MAX_WORKSPACE_COUNT: u8 = 9;
 pub(super) const DEFAULT_WORKSPACE_COUNT: u8 = 4;
@@ -1743,6 +1743,16 @@ fn parse_document(bytes: &[u8]) -> Result<ParsedSettingsDocument, SettingsError>
     };
     set_workspace_settings(&mut document, workspace_settings)?;
     let focus_follows_cursor = parse_focus_follows_cursor(&document)?;
+    let had_windows_desktop_layout_fields = document
+        .get("layout")
+        .and_then(Value::as_object)
+        .is_some_and(|layout| {
+            layout.contains_key("windowFrames")
+                && layout.contains_key("maximizePadding")
+                && layout.contains_key("taskbarIconAlignment")
+                && layout.contains_key("topBarEnabled")
+        });
+    apply_windows_desktop_layout_defaults(&mut document, version < 31)?;
     migrate_idle_timeouts(&mut document);
     let migrated = version != SETTINGS_SCHEMA_VERSION
         || !document.contains_key("revision")
@@ -1756,7 +1766,8 @@ fn parse_document(bytes: &[u8]) -> Result<ParsedSettingsDocument, SettingsError>
         || !had_window_layout
         || !had_scrolling_layout_preserve_swap_sizes
         || !had_scrolling_layout_wheel_settings
-        || !had_workspace_settings;
+        || !had_workspace_settings
+        || !had_windows_desktop_layout_fields;
     document.insert("version".to_owned(), Value::from(SETTINGS_SCHEMA_VERSION));
     document.insert("revision".to_owned(), Value::from(revision));
     document.insert(
@@ -1834,12 +1845,19 @@ fn default_document(mobile: bool) -> (Map<String, Value>, u64, TypedSettings) {
         .expect("default scrolling-layout wheel settings serialize");
     set_workspace_settings(&mut document, WorkspaceSettings::default())
         .expect("default workspace settings serialize");
-    // Seed only new documents; existing automatic panel placement stays intact.
-    document
+    // Seed Windows-style stacking defaults on fresh documents.
+    let layout = document
         .get_mut("layout")
         .and_then(Value::as_object_mut)
-        .expect("default layout is an object")
-        .insert("systemBarSide".to_owned(), Value::String("top".to_owned()));
+        .expect("default layout is an object");
+    layout.insert("systemBarSide".to_owned(), Value::String("top".to_owned()));
+    layout.insert("windowFrames".to_owned(), Value::Bool(true));
+    layout.insert("maximizePadding".to_owned(), Value::from(0.0));
+    layout.insert(
+        "taskbarIconAlignment".to_owned(),
+        Value::String("center".to_owned()),
+    );
+    layout.insert("topBarEnabled".to_owned(), Value::Bool(true));
     if mobile {
         seed_mobile_appearance(&mut document);
         seed_mobile_power(&mut document);
@@ -2122,6 +2140,76 @@ fn parse_focus_follows_cursor(document: &Map<String, Value>) -> Result<bool, Set
             SettingsError::Document("layout.focusFollowsCursor must be a boolean".to_owned())
         }),
     }
+}
+
+/// Validates and seeds the Windows-style stacking defaults (`windowFrames`,
+/// `maximizePadding`, `taskbarIconAlignment`, `topBarEnabled`). Existing
+/// documents migrating from `< 31` adopt `windowFrames: true` and
+/// `maximizePadding: 0.0`; documents already at `>= 31` preserve every
+/// user-edited value.
+fn apply_windows_desktop_layout_defaults(
+    document: &mut Map<String, Value>,
+    migrating_to_v31: bool,
+) -> Result<(), SettingsError> {
+    let layout = document
+        .entry("layout")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| SettingsError::Document("settings layout must be an object".to_owned()))?;
+
+    let window_frames = match layout.get("windowFrames") {
+        Some(value) => value.as_bool().ok_or_else(|| {
+            SettingsError::Document("layout.windowFrames must be a boolean".to_owned())
+        })?,
+        None => true,
+    };
+    let window_frames = if migrating_to_v31 { true } else { window_frames };
+    layout.insert("windowFrames".to_owned(), Value::Bool(window_frames));
+
+    let maximize_padding = match layout.get("maximizePadding") {
+        Some(value) => value
+            .as_f64()
+            .filter(|padding| padding.is_finite() && (0.0..=256.0).contains(padding))
+            .ok_or_else(|| {
+                SettingsError::Document(
+                    "layout.maximizePadding must be a number within 0..=256".to_owned(),
+                )
+            })?,
+        None => 0.0,
+    };
+    let maximize_padding = if migrating_to_v31 {
+        0.0
+    } else {
+        maximize_padding
+    };
+    layout.insert("maximizePadding".to_owned(), Value::from(maximize_padding));
+
+    let alignment = match layout.get("taskbarIconAlignment") {
+        Some(value) => match value.as_str() {
+            Some("center") => "center",
+            Some("left") => "left",
+            _ => {
+                return Err(SettingsError::Document(
+                    "layout.taskbarIconAlignment must be \"center\" or \"left\"".to_owned(),
+                ));
+            }
+        },
+        None => "center",
+    };
+    layout.insert(
+        "taskbarIconAlignment".to_owned(),
+        Value::String(alignment.to_owned()),
+    );
+
+    let top_bar_enabled = match layout.get("topBarEnabled") {
+        Some(value) => value.as_bool().ok_or_else(|| {
+            SettingsError::Document("layout.topBarEnabled must be a boolean".to_owned())
+        })?,
+        None => true,
+    };
+    layout.insert("topBarEnabled".to_owned(), Value::Bool(top_bar_enabled));
+
+    Ok(())
 }
 
 fn parse_scrolling_layout_preserve_swap_sizes(

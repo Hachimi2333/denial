@@ -358,38 +358,23 @@ pub static GROUPS: &[Group] = &[
                 id: "layout",
                 title: "Desktop layout",
                 icon: Icon::Layout,
-                summary: "Windows, workspaces, system bar",
+                summary: "Windows, taskbar, workspaces, top bar",
                 content: Content::Settings(&[
                     section("Windows", &[
-                        item("layout.windows", "Window layout", Kind::Segmented(&["Stacking", "Dwindle", "Scrolling"], 0))
-                            .from(Source::Words("layout.windowLayout", &["stacking", "dwindle", "scrolling"])),
-                        item("layout.frames", "Show window frames", Kind::Toggle(false))
-                            .denial("layout.windowFrames")
-                            .only("layout.windows", &[0]),
+                        item("layout.frames", "Show window frames", Kind::Toggle(true))
+                            .denial("layout.windowFrames"),
                         item("layout.focus", "Focus follows the cursor", Kind::Toggle(false))
                             .denial("layout.focusFollowsCursor"),
                         item("layout.minimized", "Minimized windows", Kind::Segmented(&["On desktop", "Off-screen"], 1))
                             .from(Source::Words("layout.minimizedWindowPlacement", &["desktop", "offscreen"])),
                         measured(
                             "layout.maximizePadding", "Maximized window padding", "layout.maximizePadding",
-                            8.0, 0.0, 64.0, SliderUnit::Pixels,
+                            0.0, 0.0, 64.0, SliderUnit::Pixels,
                         ),
                     ]),
-                    section("Scrolling layout", &[
-                        item("layout.preserveSwap", "Preserve sizes when swapping", Kind::Toggle(true))
-                            .denial("layout.scrollingLayoutPreserveSwapSizes")
-                            .only("layout.windows", &[2]),
-                        measured(
-                            "layout.columnWidth", "Default column width", "layout.scrollingLayoutDefaultColumnWidth",
-                            0.6, 0.25, 1.0, SliderUnit::Percent,
-                        ).only("layout.windows", &[2]),
-                        measured(
-                            "layout.wheelSpeed", "Scroll wheel speed", "layout.scrollingLayoutWheelSpeed",
-                            1.0, 0.25, 4.0, SliderUnit::Percent,
-                        ).only("layout.windows", &[2]),
-                        item("layout.wheelDirection", "Scroll wheel up moves", Kind::Segmented(&["Left", "Right"], 0))
-                            .from(Source::Words("layout.scrollingLayoutWheelUpDirection", &["left", "right"]))
-                            .only("layout.windows", &[2]),
+                    section("Taskbar", &[
+                        item("layout.taskbarAlignment", "Taskbar icon alignment", Kind::Segmented(&["Centre", "Left"], 0))
+                            .from(Source::Words("layout.taskbarIconAlignment", &["center", "left"])),
                     ]),
                     section("Workspaces", &[
                         item("layout.workspaces", "Enable workspaces", Kind::Toggle(true))
@@ -402,13 +387,13 @@ pub static GROUPS: &[Group] = &[
                             .from(Source::Words("layout.workspaceSwitchingOrientation", &["horizontal", "vertical"]))
                             .only("layout.workspaces", &[1]),
                     ]),
-                    section("System bar", &[
-                        item("layout.barEdge", "System bar edge", Kind::Choice(&["Top", "Bottom", "Left", "Right"], 0))
-                            .from(Source::Words("layout.systemBarSide", &["top", "bottom", "left", "right"])),
+                    section("Top monitor bar", &[
+                        item("layout.topBar", "Show top monitor bar", Kind::Toggle(true))
+                            .denial("layout.topBarEnabled"),
                         measured(
-                            "layout.barThickness", "System bar thickness", "layout.systemBarThickness",
+                            "layout.barThickness", "Top bar thickness", "layout.systemBarThickness",
                             33.0, 24.0, 112.0, SliderUnit::Pixels,
-                        ),
+                        ).only("layout.topBar", &[1]),
                     ]),
                     section("Clipboard tray", &[
                         item("layout.trayEdge", "Clipboard tray edge", Kind::Choice(&["Top", "Bottom", "Left", "Right"], 1))
@@ -470,19 +455,10 @@ pub static GROUPS: &[Group] = &[
                 id: "monitor",
                 title: "Monitor",
                 icon: Icon::Computer,
-                summary: "Scale, windows, wallpaper",
+                summary: "Scale, wallpaper",
                 content: Content::Monitor(&[section(
                     "Desktop",
                     &[
-                        item(
-                            "monitor.layout",
-                            "Windows",
-                            Kind::Segmented(&["Stacking", "Tiling", "Scrolling"], 0),
-                        )
-                        .from(Source::Words(
-                            "layout.windowLayout",
-                            &["stacking", "dwindle", "scrolling"],
-                        )),
                         item("monitor.wallpaper", "Wallpaper", Kind::Opens)
                             .icon(Icon::Photos)
                             .from(Source::Own),

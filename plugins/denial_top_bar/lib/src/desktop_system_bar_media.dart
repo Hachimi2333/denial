@@ -27,23 +27,6 @@ class _MediaStatusProviderModule extends ConsumerWidget {
   }
 }
 
-/// Rebuilds only the battery card on its slower status cadence.
-class _BatteryStatusCard extends ConsumerWidget {
-  const _BatteryStatusCard({required this.accent, required this.onPressed});
-
-  final WallpaperAccent accent;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return _BatteryActionCard(
-      accent: accent,
-      status: ref.watch(context.telemetryServices.battery),
-      onPressed: onPressed,
-    );
-  }
-}
-
 /// Rebuilds the GPU group without rebuilding the neighbouring cards.
 class _GpuStatusCards extends ConsumerWidget {
   const _GpuStatusCards({
@@ -66,16 +49,18 @@ class _GpuStatusCards extends ConsumerWidget {
         for (int i = 0; i < gpus.length; i += 1)
           _SystemBarEntrance(
             key: ValueKey('system-bar-gpu-${gpus[i].id}'),
-            index: (cpuVisible ? 1 : 0) + (gpus.length - i),
+            index: (cpuVisible ? 1 : 0) + (gpus.length - 1 - i),
             horizontal: horizontal,
             child: Padding(
-              padding: horizontal
-                  ? const EdgeInsets.only(
-                      right: _DesktopSystemBarContent._cardGap,
-                    )
-                  : const EdgeInsets.only(
-                      bottom: _DesktopSystemBarContent._cardGap,
-                    ),
+              padding: (i < gpus.length - 1 || cpuVisible)
+                  ? (horizontal
+                        ? const EdgeInsets.only(
+                            right: _DesktopSystemBarContent._cardGap,
+                          )
+                        : const EdgeInsets.only(
+                            bottom: _DesktopSystemBarContent._cardGap,
+                          ))
+                  : EdgeInsets.zero,
               child: _SystemBarCard(
                 accent: accent,
                 child: _MeterModule(
@@ -102,36 +87,17 @@ class _CpuStatusCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     return _SystemBarEntrance(
       key: const ValueKey('system-bar-cpu'),
-      index: 1,
+      index: 0,
       horizontal: horizontal,
-      child: Padding(
-        padding: horizontal
-            ? const EdgeInsets.only(right: _DesktopSystemBarContent._cardGap)
-            : const EdgeInsets.only(bottom: _DesktopSystemBarContent._cardGap),
-        child: _SystemBarCard(
+      child: _SystemBarCard(
+        accent: accent,
+        child: _MeterModule(
           accent: accent,
-          child: _MeterModule(
-            accent: accent,
-            label: context.pluginStrings.metricCpu,
-            series: ref.watch(context.telemetryServices.cpu),
-          ),
+          label: context.pluginStrings.metricCpu,
+          series: ref.watch(context.telemetryServices.cpu),
         ),
       ),
     );
-  }
-}
-
-/// Rebuilds the clock card only at the minute boundary.
-class _ClockStatusModule extends ConsumerWidget {
-  const _ClockStatusModule({required this.accent});
-
-  final WallpaperAccent accent;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final now =
-        ref.watch(context.telemetryServices.clock).value ?? DateTime.now();
-    return _ClockModule(accent: accent, now: now);
   }
 }
 

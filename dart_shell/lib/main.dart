@@ -3,13 +3,14 @@ import 'package:denial_desktop/denial_desktop.dart';
 import 'package:denial_flutter_sdk/shell.dart';
 import 'package:denial_launcher/denial_launcher.dart';
 import 'package:denial_pets/denial_pets.dart';
+import 'package:denial_taskbar/denial_taskbar.dart';
 import 'package:denial_top_bar/denial_top_bar.dart';
 
 Future<void> main() async {
   await runDenialShell(
     shell: const ReferenceDesktop(
-      surfaces: [TopBarPlugin(), DesktopClockPlugin()],
-      workAreas: [TopBarWorkArea()],
+      surfaces: [TopBarPlugin(), TaskbarPlugin(), DesktopClockPlugin()],
+      workAreas: [TopBarWorkArea(), TaskbarWorkArea()],
       launcher: LauncherPlugin(),
       actions: [OpenApplicationsAction()],
       petHolds: PerchHolds(),

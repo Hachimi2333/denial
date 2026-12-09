@@ -7137,5 +7137,15 @@
   "triggerPointsHint": "Drag L and R to where each shoulder trigger should touch. Hold one to clear it.",
   "@triggerPointsHint": {"description": "Hint at the top of the shoulder trigger editor, shown over the app."},
   "triggerPointsReset": "Clear both",
-  "@triggerPointsReset": {"description": "Shoulder trigger editor button that removes both touch spots for this app."}
+  "@triggerPointsReset": {"description": "Shoulder trigger editor button that removes both touch spots for this app."},
+  "showDesktopAction": "Show desktop",
+  "@showDesktopAction": {"description": "Shell action that hides or restores open windows to reveal the desktop."},
+  "windowMenuRestore": "Restore",
+  "@windowMenuRestore": {"description": "Window title bar context menu item: restore a maximized window."},
+  "windowMenuMaximize": "Maximize",
+  "@windowMenuMaximize": {"description": "Window title bar context menu item: maximize a window."},
+  "windowMenuMinimize": "Minimize",
+  "@windowMenuMinimize": {"description": "Window title bar context menu item: minimize a window."},
+  "windowMenuClose": "Close",
+  "@windowMenuClose": {"description": "Window title bar context menu item: close a window."}
 }

@@ -21,10 +21,10 @@ use super::super::wire::{
     WindowAction, WindowGeometry, WindowPlace, WindowPlaceResult, WindowPlaceStatus,
     WindowPlacementChange, WindowPlacementPhase,
 };
-use super::managed_window::ManagedWindow;
+use super::managed_window::{ClientStateRequestKind, ManagedWindow};
 use super::window_management::{
     ShellFrame, bound_geometry_size, clear_client_geometry_constraints,
-    configure_shell_owned_geometry, configured_window_size,
+    configure_shell_maximized_geometry, configure_shell_owned_geometry, configured_window_size,
     queue_client_window_placement_for_monitor, queue_local_flutter_window_placement,
     queue_local_window_action, queue_window_placement_for_monitor, shell_content_geometry,
     shell_frame_geometry, toggle_scrolling_layout_maximize, toggle_shell_fullscreen_window,
@@ -404,9 +404,22 @@ impl WaylandFrontend {
             if target == current {
                 continue;
             }
-            clear_client_geometry_constraints(&window);
-            if let Some(managed) = ManagedWindow::new(&window) {
-                managed.prepare_shell_geometry(target);
+            let is_maximized = matches!(shell, ShellWindowPresentation::Maximized { .. });
+            if is_maximized {
+                if let Some(managed) = ManagedWindow::new(&window) {
+                    if !managed.prepare_client_state_request(
+                        ClientStateRequestKind::Maximize,
+                        Some(target.size),
+                        None,
+                    ) {
+                        managed.prepare_shell_geometry(target);
+                    }
+                }
+            } else {
+                clear_client_geometry_constraints(&window);
+                if let Some(managed) = ManagedWindow::new(&window) {
+                    managed.prepare_shell_geometry(target);
+                }
             }
             self.set_window_geometry_target_with_authority(
                 &window,
@@ -575,7 +588,7 @@ fn apply_maximized_place(
         return;
     }
     transfer_shell_restore_between_outputs(state.frontend_mut(), &root, current, content);
-    configure_shell_owned_geometry(state, window, content, WindowGeometryAuthority::Shell);
+    configure_shell_maximized_geometry(state, window, content, WindowGeometryAuthority::Shell);
     state.frontend_mut().remember_window_placement(window);
     state.scene_sync.mark_dirty();
 }

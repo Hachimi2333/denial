@@ -42,11 +42,13 @@ use super::focus::request_keyboard_focus;
 use super::window_management::activate_window;
 use super::window_management::{
     ManagedClientStateRequest, apply_managed_client_state_request, managed_client_grab_allowed,
-    store_client_restore_geometry,
+    managed_client_move_allowed, store_client_restore_geometry,
 };
 #[cfg(feature = "flutter")]
 use super::window_management::{
-    apply_managed_minimize, queue_restored_window_state, queue_window_placement,
+    MOVE_UNMAXIMIZE_DRAG_THRESHOLD, apply_managed_minimize, commit_pending_move_restore,
+    prepare_pending_move_restore, queue_restored_window_state,
+    queue_window_placement,
 };
 use super::{
     KeyboardFocusTarget, MoveSurfaceGrab, ResizeEdges, ResizeSurfaceGrab, WindowIdentity,
@@ -938,11 +940,35 @@ fn map_x11_window(state: &mut RuntimeState, surface: X11Surface, override_redire
                         restored.geometry,
                         restored.state,
                     );
+                    #[cfg(feature = "flutter")]
+                    if restored.state.maximized && !restored.state.fullscreen {
+                        let _ = surface.set_maximized(true);
+                    }
                     #[cfg(not(feature = "flutter"))]
                     let target = restored.geometry;
                     (target, Some((identity, restored)))
                 }
-                None => (placed.unwrap_or(initial), None),
+                None => {
+                    let target = if let Some(placed) = placed {
+                        placed
+                    } else if transient_parent.is_none() && !frontend.window_layout_manages_geometry()
+                    {
+                        #[cfg(feature = "flutter")]
+                        let work_area = frontend
+                            .output_for_geometry(output)
+                            .map(|entry| {
+                                frontend
+                                    .maximize_work_area(Some(&entry.output), entry.logical_geometry)
+                            })
+                            .unwrap_or(output);
+                        #[cfg(not(feature = "flutter"))]
+                        let work_area = output;
+                        frontend.smart_cascade_floating_geometry(&window, initial.size, work_area)
+                    } else {
+                        initial
+                    };
+                    (target, None)
+                }
             }
         };
         // Override-redirect surfaces are client-owned popups. Mapping one may
@@ -1594,7 +1620,7 @@ impl XwmHandler for RuntimeState {
         let Some(element) = window_for_x11(self, &window) else {
             return;
         };
-        if !managed_client_grab_allowed(self, &element) {
+        if !managed_client_move_allowed(self, &element) {
             return;
         }
         let pointer = self
@@ -1627,14 +1653,60 @@ impl XwmHandler for RuntimeState {
         #[cfg(feature = "flutter")]
         {
             let geometry = self.frontend().window_geometry_target(&element);
-            queue_window_placement(
+            let mut pending_restore = prepare_pending_move_restore(self.frontend(), &element);
+            let mut grab_location = initial_location;
+            let mut grab_start_data = start_data;
+            let mut pre_drag_normal = pending_restore
+                .map(|pending| pending.normal_geometry)
+                .or(Some(geometry));
+            let current_pointer = pointer.current_location();
+            let already_moved = {
+                let delta = current_pointer - grab_start_data.location;
+                delta.x.is_finite()
+                    && delta.y.is_finite()
+                    && delta.x.hypot(delta.y) >= MOVE_UNMAXIMIZE_DRAG_THRESHOLD
+            };
+            if already_moved && let Some(pending) = pending_restore.take() {
+                let restored = commit_pending_move_restore(
+                    self,
+                    &element,
+                    pending,
+                    grab_start_data.location,
+                    current_pointer,
+                );
+                grab_location = restored.loc;
+                grab_start_data.location = current_pointer;
+                pre_drag_normal = Some(restored);
+                queue_window_placement(
+                    self,
+                    &element,
+                    restored,
+                    WindowPlacementPhase::Begin,
+                    WindowPlacementChange::Move,
+                );
+            } else if pending_restore.is_none() {
+                queue_window_placement(
+                    self,
+                    &element,
+                    geometry,
+                    WindowPlacementPhase::Begin,
+                    WindowPlacementChange::Move,
+                );
+            }
+            pointer.set_grab(
                 self,
-                &element,
-                geometry,
-                WindowPlacementPhase::Begin,
-                WindowPlacementChange::Move,
+                MoveSurfaceGrab::new_with_restore(
+                    grab_start_data,
+                    element,
+                    grab_location,
+                    pending_restore,
+                    pre_drag_normal,
+                ),
+                SERIAL_COUNTER.next_serial(),
+                Focus::Clear,
             );
         }
+        #[cfg(not(feature = "flutter"))]
         pointer.set_grab(
             self,
             MoveSurfaceGrab::new(start_data, element, initial_location),

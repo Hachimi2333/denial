@@ -262,7 +262,7 @@ fn legacy_system_bar_request_retains_native_work_area_metrics() {
     assert_eq!(work_area.system_bar.side, SystemBarSide::Bottom);
     assert_eq!(work_area.system_bar.outputs, ["main"]);
     assert_eq!(work_area.system_bar.thickness, 32.0);
-    assert_eq!(work_area.maximize_padding, 10.0);
+    assert_eq!(work_area.maximize_padding, 0.0);
 }
 
 #[test]

@@ -65,6 +65,14 @@ fn shell_document(value: Value) -> String {
     layout
         .entry("workspaceSwitchingOrientation")
         .or_insert_with(|| Value::String("horizontal".to_owned()));
+    layout.entry("windowFrames").or_insert(Value::Bool(true));
+    layout
+        .entry("maximizePadding")
+        .or_insert(Value::from(0.0));
+    layout
+        .entry("taskbarIconAlignment")
+        .or_insert_with(|| Value::String("center".to_owned()));
+    layout.entry("topBarEnabled").or_insert(Value::Bool(true));
     document.insert("version".to_owned(), Value::from(SETTINGS_SCHEMA_VERSION));
     serde_json::to_string(&document).expect("test shell document serializes")
 }
@@ -113,6 +121,10 @@ fn migrates_existing_shell_document_without_losing_sections() {
     assert_eq!(document["appearance"]["allowClientCursorSurfaces"], true);
     assert_eq!(document["appearance"]["cursorSize"], DEFAULT_CURSOR_SIZE);
     assert_eq!(document["layout"]["windowLayout"], "stacking");
+    assert_eq!(document["layout"]["windowFrames"], true);
+    assert_eq!(document["layout"]["maximizePadding"], 0.0);
+    assert_eq!(document["layout"]["taskbarIconAlignment"], "center");
+    assert_eq!(document["layout"]["topBarEnabled"], true);
     assert_eq!(document["layout"]["scrollingLayoutPreserveSwapSizes"], true);
     assert_eq!(
         document["layout"]["scrollingLayoutWheelSpeed"],
@@ -1173,4 +1185,41 @@ fn always_on_display_settings_default_on_and_follow_the_document() {
     let manager = SettingsManager::load_path(path).unwrap();
     assert!(!manager.always_on_display());
     assert!(!manager.fingerprint_while_dark());
+}
+
+#[test]
+fn v31_migration_enables_windows_defaults_while_preserving_v31_user_edits() {
+    let temporary = TemporaryDirectory::new("settings-v31-migration");
+    let path = temporary.settings_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        br#"{"version":30,"revision":4,"layout":{"windowLayout":"stacking","windowFrames":false,"maximizePadding":8}}"#,
+    )
+    .unwrap();
+    let mut manager = SettingsManager::load_path(path.clone()).unwrap();
+    let migrated: Value = serde_json::from_str(&manager.document_json().unwrap()).unwrap();
+    assert_eq!(migrated["version"], SETTINGS_SCHEMA_VERSION);
+    assert_eq!(migrated["layout"]["windowFrames"], true);
+    assert_eq!(migrated["layout"]["maximizePadding"], 0.0);
+    assert_eq!(migrated["layout"]["taskbarIconAlignment"], "center");
+    assert_eq!(migrated["layout"]["topBarEnabled"], true);
+
+    // Once at v31, user overrides are preserved across reload.
+    let mut updated = migrated.clone();
+    updated["layout"]["windowFrames"] = Value::Bool(false);
+    updated["layout"]["maximizePadding"] = Value::from(12.0);
+    updated["layout"]["taskbarIconAlignment"] = Value::String("left".to_owned());
+    updated["layout"]["topBarEnabled"] = Value::Bool(false);
+    let prepared = manager
+        .prepare_shell_update(manager.revision(), &updated.to_string())
+        .unwrap();
+    manager.commit(prepared).unwrap();
+
+    let reloaded = SettingsManager::load_path(path).unwrap();
+    let doc: Value = serde_json::from_str(&reloaded.document_json().unwrap()).unwrap();
+    assert_eq!(doc["layout"]["windowFrames"], false);
+    assert_eq!(doc["layout"]["maximizePadding"], 12.0);
+    assert_eq!(doc["layout"]["taskbarIconAlignment"], "left");
+    assert_eq!(doc["layout"]["topBarEnabled"], false);
 }

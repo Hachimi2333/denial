@@ -132,7 +132,7 @@ class DisplayLayout {
       systemBarMonitorIds: const <int>[0],
       systemBarSide: SystemBarSide.top,
       systemBarThickness: 32.0,
-      maximizePadding: 10.0,
+      maximizePadding: 0.0,
       outputs: <DisplayOutput>[
         DisplayOutput(
           monitorId: 0,

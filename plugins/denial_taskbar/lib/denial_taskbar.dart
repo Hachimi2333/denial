@@ -18,8 +18,7 @@ final class TaskbarPlugin implements ShellSurface {
   @override
   ShellSurfacePlacement? place(ShellSurfaceEnvironment environment) {
     final layout = environment.settings.layout;
-    if (layout.systemBarSide == PanelEdge.hidden ||
-        !environment.outputSelected(layout.systemBarOutputNames)) {
+    if (!environment.outputSelected(layout.systemBarOutputNames)) {
       return null;
     }
     return ShellSurfacePlacement(
@@ -39,21 +38,27 @@ final class TaskbarPlugin implements ShellSurface {
   }
 
   // The desktop rebuilds its surfaces whenever any environment field changes,
-  // such as an overview toggle. The taskbar depends only on its output and
-  // services, so an unchanged pair returns the same widget and Flutter skips
-  // the whole taskbar subtree.
+  // such as an overview toggle. The taskbar depends only on its output,
+  // services, and icon alignment, so an unchanged tuple returns the same widget
+  // and Flutter skips the whole taskbar subtree.
   static final _taskbars = <int, WindowsTaskbar>{};
 
   @override
   Widget build(BuildContext context, {required ShellSurfaceContext surface}) {
     final monitorId = surface.environment.output.monitorId;
+    final leftAligned =
+        surface.environment.settings.layout.taskbarIconAlignment ==
+        TaskbarIconAlignment.left;
     final taskbar = _taskbars[monitorId];
-    if (taskbar != null && identical(taskbar.services, surface.services)) {
+    if (taskbar != null &&
+        identical(taskbar.services, surface.services) &&
+        taskbar.leftAligned == leftAligned) {
       return taskbar;
     }
     return _taskbars[monitorId] = WindowsTaskbar(
       monitorId: monitorId,
       services: surface.services,
+      leftAligned: leftAligned,
     );
   }
 }
@@ -63,11 +68,9 @@ final class TaskbarWorkArea implements ShellWorkArea {
   const TaskbarWorkArea();
   @override
   ShellWorkAreaReservation? reserve(ShellLayoutSettings settings) =>
-      settings.systemBarSide == PanelEdge.hidden
-      ? null
-      : ShellWorkAreaReservation(
-          edge: PanelEdge.bottom,
-          thickness: TaskbarPlugin.thickness + settings.maximizePadding,
-          outputNames: settings.systemBarOutputNames,
-        );
+      ShellWorkAreaReservation(
+        edge: PanelEdge.bottom,
+        thickness: TaskbarPlugin.thickness + settings.maximizePadding,
+        outputNames: settings.systemBarOutputNames,
+      );
 }

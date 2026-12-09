@@ -520,6 +520,9 @@ pub enum WindowPlacementChange {
     Resize = 1,
     /// Presentation-only displacement used while previewing a layout drop.
     LayoutPreview = 2,
+    /// Presentation-only Aero Snap preview target rectangle (outer frame in
+    /// scene coordinates; `workspace_id == 1` marks full maximize).
+    SnapPreview = 3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

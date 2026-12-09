@@ -171,13 +171,11 @@ packages:
     source: path
     version: "0.0.0"
   denial_taskbar:
-    dependency: "direct dev"
+    dependency: "direct main"
     description:
-      path: "plugins/denial_taskbar"
-      ref: "4b7adf998852b09b9a91c1cfab48be58debf2e80"
-      resolved-ref: "4b7adf998852b09b9a91c1cfab48be58debf2e80"
-      url: "https://github.com/denialwm/denial-plugins.git"
-    source: git
+      path: "../plugins/denial_taskbar"
+      relative: true
+    source: path
     version: "0.0.0"
   denial_top_bar:
     dependency: "direct main"

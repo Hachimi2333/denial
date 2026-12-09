@@ -34,6 +34,7 @@ import 'desktop_minimize_layer_handoff.dart';
 import 'desktop_panel_overlay.dart';
 import 'desktop_pixel_alignment.dart';
 import 'desktop_scene_layers.dart';
+import 'desktop_snap_preview.dart';
 import 'desktop_window_frame.dart';
 import 'desktop_window_layers.dart';
 import 'desktop_window_switcher_bounds.dart';
@@ -43,6 +44,7 @@ import 'desktop_workspace_overview_deck.dart';
 import '../color_tuning/color_tuning_panel.dart';
 import 'retained_animated_positioned.dart';
 import 'system_tray_module.dart';
+import 'window_frames/title_bar_menu.dart';
 
 typedef _DesktopSceneTopology = ({
   Map<int, DenialWindow> windowsById,
@@ -360,6 +362,8 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
   // Overview and restore move minimized windows between sibling scene planes.
   // Retain the whole frame subtree so its position and opacity tweens survive.
   final Map<int, GlobalKey> _windowFrameKeys = <int, GlobalKey>{};
+  final GlobalKey _snapPreviewKey = GlobalKey();
+  int? _lastSnapPreviewWindowId;
   final DesktopWindowRevealMountRegistry _windowRevealRegistry =
       DesktopWindowRevealMountRegistry();
   late final DesktopMinimizeLayerHandoffController _minimizeLayerHandoff;
@@ -789,6 +793,10 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
     );
     final windowsById = topology.windowsById;
     final desktopVisible = ref.watch(desktopVisibleProvider);
+    final snapPreview = ref.watch(desktopSnapPreviewProvider);
+    if (snapPreview != null) {
+      _lastSnapPreviewWindowId = snapPreview.windowId;
+    }
     // The frame decides how windows are framed and laid out on the desktop.
     ref.watch(desktopWindowFrameProvider);
     final popupSurfaces = topology.popupSurfaces;
@@ -1060,6 +1068,11 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
                         overviewEntryFrames: _overviewEntryFrames,
                         overviewDepartingFrames: _overviewDepartingFrames,
                         heldLayers: heldLayers,
+                        snapPreviewWindowId:
+                            snapPreview?.windowId ?? _lastSnapPreviewWindowId,
+                        snapPreviewLayer: DesktopSnapPreviewLayer(
+                          key: _snapPreviewKey,
+                        ),
                       ),
                     ),
                   ),
@@ -1086,6 +1099,12 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
                   stageBounds: switcherStageBounds,
                 ),
               const Positioned.fill(child: SystemTrayMenuDismissLayer()),
+              Positioned.fill(
+                child: TitleBarMenuOverlay(
+                  viewSize: viewSize,
+                  displayLayout: displayLayout,
+                ),
+              ),
               _ShellOutputScale(
                 viewSize: viewSize,
                 displayLayout: displayLayout,

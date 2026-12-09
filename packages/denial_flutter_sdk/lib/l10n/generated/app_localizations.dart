@@ -9879,6 +9879,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Clear both'**
   String get triggerPointsReset;
+
+  /// Shell action that hides or restores open windows to reveal the desktop.
+  ///
+  /// In en, this message translates to:
+  /// **'Show desktop'**
+  String get showDesktopAction;
+
+  /// Window title bar context menu item: restore a maximized window.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore'**
+  String get windowMenuRestore;
+
+  /// Window title bar context menu item: maximize a window.
+  ///
+  /// In en, this message translates to:
+  /// **'Maximize'**
+  String get windowMenuMaximize;
+
+  /// Window title bar context menu item: minimize a window.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimize'**
+  String get windowMenuMinimize;
+
+  /// Window title bar context menu item: close a window.
+  ///
+  /// In en, this message translates to:
+  /// **'Close'**
+  String get windowMenuClose;
 }
 
 class _AppLocalizationsDelegate

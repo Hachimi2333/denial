@@ -11,7 +11,7 @@ sealed class DenialWindowEvent {
 
 enum DenialWindowPlacementPhase { begin, update, end }
 
-enum DenialWindowPlacementChange { move, resize, layoutPreview }
+enum DenialWindowPlacementChange { move, resize, layoutPreview, snapPreview }
 
 @immutable
 class DenialWindowPlacementEvent extends DenialWindowEvent {

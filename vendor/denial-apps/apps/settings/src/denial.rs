@@ -874,7 +874,7 @@ pub fn set_appearance(document: &mut Value, appearance: Appearance) {
 pub fn reset_desktop_layout(document: &mut Value) {
     let defaults = json!({
         "windowLayout": "stacking",
-        "windowFrames": false,
+        "windowFrames": true,
         "focusFollowsCursor": false,
         "scrollingLayoutPreserveSwapSizes": true,
         "scrollingLayoutDefaultColumnWidth": 0.6,
@@ -886,7 +886,9 @@ pub fn reset_desktop_layout(document: &mut Value) {
         "systemBarSide": "top",
         "systemBarOutputs": [],
         "systemBarThickness": 33,
-        "maximizePadding": 8,
+        "maximizePadding": 0,
+        "taskbarIconAlignment": "center",
+        "topBarEnabled": true,
         "minimizedWindowPlacement": "offscreen",
         "clipboardTrayEdge": "bottom",
         "clipboardTrayExtent": 160,

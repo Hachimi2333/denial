@@ -35,7 +35,7 @@ use super::focus::request_keyboard_focus;
 use super::managed_window::{ClientStateRequestKind, ClientWindowState, ManagedWindow};
 #[cfg(feature = "flutter")]
 use super::window_presentation::{
-    ShellFixedMaximizeTransition, ShellFullscreenExit, ShellWindowPresentation,
+    AreaShare, ShellFixedMaximizeTransition, ShellFullscreenExit, ShellWindowPresentation,
 };
 #[cfg(feature = "flutter")]
 use super::{WaylandFrontend, WindowId};
@@ -296,6 +296,27 @@ pub(super) fn configure_shell_owned_geometry(
 }
 
 #[cfg(feature = "flutter")]
+pub(super) fn configure_shell_maximized_geometry(
+    state: &mut RuntimeState,
+    window: &Window,
+    target: Rectangle<i32, Logical>,
+    authority: WindowGeometryAuthority,
+) {
+    if let Some(managed) = ManagedWindow::new(window) {
+        if !managed.prepare_client_state_request(
+            ClientStateRequestKind::Maximize,
+            Some(target.size),
+            None,
+        ) {
+            managed.prepare_shell_geometry(target);
+        }
+    }
+    state
+        .frontend_mut()
+        .set_window_geometry_target_with_authority(window, target, authority);
+}
+
+#[cfg(feature = "flutter")]
 fn shell_maximized_geometry(
     frontend: &WaylandFrontend,
     window: &Window,
@@ -310,12 +331,12 @@ fn shell_maximized_geometry(
 }
 
 #[cfg(feature = "flutter")]
-fn preserves_client_fullscreen_geometry(
-    client_fullscreen: bool,
+fn preserves_client_state_geometry(
+    client_state: ClientWindowState,
     current_target: Rectangle<i32, Logical>,
     requested_target: Rectangle<i32, Logical>,
 ) -> bool {
-    client_fullscreen && current_target == requested_target
+    (client_state.fullscreen || client_state.maximized) && current_target == requested_target
 }
 
 #[cfg(feature = "flutter")]
@@ -924,25 +945,22 @@ fn configure_client_window(
         return;
     }
 
-    let (preserve_client_fullscreen, transferred_shell_restore) = {
+    let (preserve_client_state, transferred_shell_restore) = {
         let frontend = state.frontend_mut();
         let current_target = frontend.window_geometry_target(window);
-        let preserve_client_fullscreen = !exact
-            && preserves_client_fullscreen_geometry(
-                facts.client_state.fullscreen,
-                current_target,
-                target,
-            );
+        let preserve_client_state = !exact
+            && preserves_client_state_geometry(facts.client_state, current_target, target);
         let transferred_shell_restore =
             transfer_shell_restore_between_outputs(frontend, root_surface, current_target, target);
-        (preserve_client_fullscreen, transferred_shell_restore)
+        (preserve_client_state, transferred_shell_restore)
     };
-    if !preserve_client_fullscreen {
+    if !preserve_client_state {
         // A different rectangle is a shell-authored move/resize, so the client
-        // protocol must stop constraining geometry. An identical fullscreen
-        // rectangle is only Flutter echoing the XDG/EWMH transition Rust
-        // already granted; clearing it would make browsers require a second
-        // click.
+        // protocol must stop constraining geometry. An identical fullscreen or
+        // maximized rectangle is only Flutter echoing the XDG/EWMH transition
+        // Rust already granted; clearing it would drop xdg_toplevel::Maximized
+        // (breaking CSD restore buttons and drag-unmaximize) or make browsers
+        // require a second click to leave fullscreen.
         clear_client_geometry_constraints(window);
         state
             .frontend_mut()
@@ -2311,7 +2329,11 @@ pub(super) fn toggle_shell_maximize_window(state: &mut RuntimeState, window: &Wi
     } else {
         WindowGeometryAuthority::Pending
     };
-    configure_shell_owned_geometry(state, &window, transition.target, authority);
+    if transition.action == WindowAction::Maximize {
+        configure_shell_maximized_geometry(state, &window, transition.target, authority);
+    } else {
+        configure_shell_owned_geometry(state, &window, transition.target, authority);
+    }
     if transition.arrange_layout {
         state.frontend_mut().arrange_layout_windows();
     }
@@ -2725,7 +2747,11 @@ pub(super) fn toggle_shell_fullscreen_window(
         } else {
             WindowGeometryAuthority::Pending
         };
-        configure_shell_owned_geometry(state, &window, transition.target, authority);
+        if transition.action == WindowAction::Maximize {
+            configure_shell_maximized_geometry(state, &window, transition.target, authority);
+        } else {
+            configure_shell_owned_geometry(state, &window, transition.target, authority);
+        }
     }
     state.frontend_mut().remember_window_placement(&window);
     queue_window_action_for_window(state, &window, transition.action);
@@ -2777,6 +2803,22 @@ fn client_state_unconstrained_after(
     match kind {
         ClientStateRequestKind::Unmaximize => !before.fullscreen,
         ClientStateRequestKind::Unfullscreen => !before.maximized,
+        ClientStateRequestKind::Maximize | ClientStateRequestKind::Fullscreen => false,
+    }
+}
+
+/// Whether an exit request (`Unmaximize` / `Unfullscreen`) actually leaves an
+/// active client state. GTK 4 (`GtkWindowHandle`) unconditionally sends
+/// `xdg_toplevel.unset_fullscreen` before every interactive headerbar drag even
+/// when the window is not fullscreen; ignoring inactive exit requests keeps
+/// snapped `ShellWindowPresentation::Area` and restore geometry intact.
+fn client_state_exit_is_active(
+    kind: ClientStateRequestKind,
+    before: ClientWindowState,
+) -> bool {
+    match kind {
+        ClientStateRequestKind::Unmaximize => before.maximized,
+        ClientStateRequestKind::Unfullscreen => before.fullscreen,
         ClientStateRequestKind::Maximize | ClientStateRequestKind::Fullscreen => false,
     }
 }
@@ -2894,6 +2936,15 @@ fn apply_client_state_geometry(
         state
             .frontend_mut()
             .set_window_geometry_target(window, restore);
+        #[cfg(feature = "flutter")]
+        queue_client_window_placement_for_monitor(
+            state,
+            window,
+            restore,
+            restore,
+            WindowPlacementPhase::End,
+            WindowPlacementChange::Resize,
+        );
     } else {
         let frontend = state.frontend_mut();
         frontend.defer_client_sized_window_placement(window);
@@ -2998,6 +3049,9 @@ pub(super) fn apply_managed_client_state_request(
     let before = managed.facts().client_state;
     let kind = request.kind();
     let entering = request_enters_client_state(kind);
+    if !entering && !client_state_exit_is_active(kind, before) {
+        return false;
+    }
     let unconstrained_after = client_state_unconstrained_after(kind, before);
     let current = state.frontend().window_geometry_target(window);
     let (target, fullscreen_output) = if entering {
@@ -3023,13 +3077,36 @@ pub(super) fn apply_managed_client_state_request(
         && current.size.w > 0
         && current.size.h > 0
     {
-        store_client_restore_geometry(state, &root, current);
+        #[cfg(feature = "flutter")]
+        let restore_candidate = state
+            .frontend_mut()
+            .take_shell_presentation(&root.id())
+            .map(ShellWindowPresentation::normal_geometry)
+            .unwrap_or(current);
+        #[cfg(not(feature = "flutter"))]
+        let restore_candidate = current;
+        store_client_restore_geometry(state, &root, restore_candidate);
     }
     let restore = if !entering && unconstrained_after {
-        state
-            .frontend_mut()
-            .take_restore_geometry(&root.id())
-            .map(bound_geometry_size)
+        #[cfg(feature = "flutter")]
+        {
+            let surface_id = root.id();
+            let frontend = state.frontend_mut();
+            let client_restore = frontend.take_restore_geometry(&surface_id);
+            let shell_restore = frontend
+                .take_shell_presentation(&surface_id)
+                .map(ShellWindowPresentation::normal_geometry);
+            client_restore
+                .or(shell_restore)
+                .map(bound_geometry_size)
+        }
+        #[cfg(not(feature = "flutter"))]
+        {
+            state
+                .frontend_mut()
+                .take_restore_geometry(&root.id())
+                .map(bound_geometry_size)
+        }
     } else {
         None
     };
@@ -3049,7 +3126,7 @@ pub(super) fn apply_managed_client_state_request(
     true
 }
 
-/// Common admission gate for protocol-initiated move and resize grabs.
+/// Common admission gate for protocol-initiated resize grabs.
 pub(super) fn managed_client_grab_allowed(state: &RuntimeState, window: &Window) -> bool {
     let Some(facts) = ManagedWindow::new(window).map(|window| window.facts()) else {
         return false;
@@ -3072,6 +3149,463 @@ pub(super) fn managed_client_grab_allowed(state: &RuntimeState, window: &Window)
         return false;
     }
     true
+}
+
+/// Admission gate for protocol-initiated interactive move grabs. Unlike resize,
+/// maximized and edge-snapped windows may initiate a move; the grab restores
+/// their floating size once the drag threshold is exceeded.
+pub(super) fn managed_client_move_allowed(state: &RuntimeState, window: &Window) -> bool {
+    let Some(facts) = ManagedWindow::new(window).map(|window| window.facts()) else {
+        return false;
+    };
+    if facts.override_redirect
+        || facts.client_state.fullscreen
+        || state
+            .wayland
+            .as_ref()
+            .is_some_and(|frontend| frontend.window_is_layout_managed(window))
+    {
+        return false;
+    }
+    #[cfg(feature = "flutter")]
+    if state.wayland.as_ref().is_some_and(|frontend| {
+        frontend.window_shell_fullscreen_locked(window)
+            || frontend.exact_window_geometry(window).is_some()
+            || frontend.mobile_window_geometry(window).is_some()
+    }) {
+        return false;
+    }
+    true
+}
+
+/// Logical-pixel movement required before dragging a maximized or snapped
+/// window restores it to floating size, keeping clicks and double-clicks
+/// intact.
+#[cfg(feature = "flutter")]
+pub(in super::super) const MOVE_UNMAXIMIZE_DRAG_THRESHOLD: f64 = 6.0;
+
+#[cfg(feature = "flutter")]
+const SNAP_EDGE_THRESHOLD: f64 = 10.0;
+#[cfg(feature = "flutter")]
+const SNAP_EDGE_HYSTERESIS: f64 = 8.0;
+#[cfg(feature = "flutter")]
+const SNAP_CORNER_EXTENT: f64 = 48.0;
+
+/// Retained geometry needed to unmaximize or unsnap a window once an
+/// interactive title-bar drag crosses [`MOVE_UNMAXIMIZE_DRAG_THRESHOLD`].
+#[cfg(feature = "flutter")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in super::super) struct PendingMoveRestore {
+    pub(in super::super) normal_geometry: Rectangle<i32, Logical>,
+    pub(in super::super) start_content: Rectangle<i32, Logical>,
+    pub(in super::super) start_frame: Rectangle<i32, Logical>,
+    pub(in super::super) work_area: Rectangle<i32, Logical>,
+    pub(in super::super) was_maximized: bool,
+}
+
+/// Active Aero Snap target evaluated for the pointer's current output.
+#[cfg(feature = "flutter")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in super::super) struct SnapZoneTarget {
+    pub(in super::super) monitor_id: i64,
+    share: AreaShare,
+    pub(in super::super) preview_frame: Rectangle<i32, Logical>,
+    pub(in super::super) work_area: Rectangle<i32, Logical>,
+}
+
+#[cfg(feature = "flutter")]
+impl SnapZoneTarget {
+    pub(in super::super) const fn is_maximize(self) -> bool {
+        self.share.is_whole()
+    }
+}
+
+/// Computes the floating content rectangle when dragging a maximized or snapped
+/// window past the drag threshold, restoring its floating size and anchoring
+/// it proportionally under the pointer.
+#[cfg(feature = "flutter")]
+fn compute_unmaximize_restore_geometry(
+    pending: PendingMoveRestore,
+    new_margins: ShellFrame,
+    minimum: Size<i32, Logical>,
+    maximum: Size<i32, Logical>,
+    start_pointer: Point<f64, Logical>,
+    current_pointer: Point<f64, Logical>,
+) -> Rectangle<i32, Logical> {
+    let mut restored_size: Size<i32, Logical> = Size::from((
+        constrain_dimension(pending.normal_geometry.size.w, minimum.w, maximum.w),
+        constrain_dimension(pending.normal_geometry.size.h, minimum.h, maximum.h),
+    ));
+    // If the window started maximized and had no smaller floating size saved,
+    // fall back to a comfortable 75% work-area size so dragging out visibly
+    // restores it to floating mode.
+    if pending.was_maximized
+        && pending.start_content.size.w > 0
+        && pending.start_content.size.h > 0
+        && f64::from(restored_size.w) >= f64::from(pending.start_content.size.w) * 0.96
+        && f64::from(restored_size.h) >= f64::from(pending.start_content.size.h) * 0.96
+    {
+        let fallback_w = ((f64::from(pending.work_area.size.w) * 0.75).round() as i32)
+            .saturating_sub(new_margins.width())
+            .max(1);
+        let fallback_h = ((f64::from(pending.work_area.size.h) * 0.75).round() as i32)
+            .saturating_sub(new_margins.height())
+            .max(1);
+        restored_size = Size::from((
+            constrain_dimension(fallback_w, minimum.w, maximum.w),
+            constrain_dimension(fallback_h, minimum.h, maximum.h),
+        ));
+    }
+
+    let old_frame = pending.start_frame;
+    let new_frame_w = restored_size.w.saturating_add(new_margins.width()).max(1);
+    let new_frame_h = restored_size.h.saturating_add(new_margins.height()).max(1);
+
+    let ratio_x = if old_frame.size.w > 0 {
+        ((start_pointer.x - f64::from(old_frame.loc.x)) / f64::from(old_frame.size.w))
+            .clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let mut frame_x = (current_pointer.x - ratio_x * f64::from(new_frame_w)).round() as i32;
+
+    let raw_top_offset = (start_pointer.y - f64::from(old_frame.loc.y)).max(0.0);
+    let title_band = f64::from(new_margins.top.max(48));
+    let anchor_y = if raw_top_offset <= title_band {
+        raw_top_offset.min(f64::from((new_frame_h - 1).max(0)))
+    } else if old_frame.size.h > 0 {
+        (raw_top_offset / f64::from(old_frame.size.h)).clamp(0.0, 1.0) * f64::from(new_frame_h)
+    } else {
+        0.0
+    };
+    let mut frame_y = (current_pointer.y - anchor_y).round() as i32;
+
+    // Keep the top of the restored frame reachable inside the work area.
+    let min_y = pending.work_area.loc.y;
+    if frame_y < min_y {
+        frame_y = min_y;
+    }
+    let work_left = pending.work_area.loc.x;
+    let work_right = work_left.saturating_add(pending.work_area.size.w);
+    if new_frame_w <= pending.work_area.size.w {
+        frame_x = frame_x.clamp(work_left, work_right.saturating_sub(new_frame_w));
+    }
+
+    let frame = Rectangle::new(
+        Point::from((frame_x, frame_y)),
+        Size::from((new_frame_w, new_frame_h)),
+    );
+    shell_content_geometry(frame, new_margins)
+}
+
+/// Evaluates Aero Snap edge and corner hotzones for `pointer` within one
+/// output. Corners take precedence over edges; a small hysteresis band prevents
+/// flickering while hovering near a hotzone boundary.
+#[cfg(feature = "flutter")]
+fn detect_snap_zone_in_output(
+    pointer: Point<f64, Logical>,
+    output_geometry: Rectangle<i32, Logical>,
+    work_area: Rectangle<i32, Logical>,
+    previous: Option<AreaShare>,
+) -> Option<AreaShare> {
+    if output_geometry.size.w <= 0 || output_geometry.size.h <= 0 {
+        return None;
+    }
+    let left_edge = f64::from(output_geometry.loc.x);
+    let right_edge = f64::from(output_geometry.loc.x + output_geometry.size.w);
+    let top_edge = f64::from(output_geometry.loc.y);
+    let work_top_edge = f64::from(work_area.loc.y);
+    let bottom_edge = f64::from(output_geometry.loc.y + output_geometry.size.h);
+    let work_bottom_edge = f64::from(work_area.loc.y + work_area.size.h);
+
+    let extra = if previous.is_some() {
+        SNAP_EDGE_HYSTERESIS
+    } else {
+        0.0
+    };
+    let edge_band = SNAP_EDGE_THRESHOLD + extra;
+    let corner_span = SNAP_CORNER_EXTENT + extra;
+
+    let near_left = pointer.x <= left_edge + edge_band;
+    let near_right = pointer.x >= right_edge - edge_band;
+    // Allow top snap at either the physical top edge or the work-area top edge
+    // (immediately below the top monitor bar).
+    let near_top =
+        pointer.y <= top_edge + edge_band || pointer.y <= work_top_edge + edge_band;
+    let near_bottom = pointer.y >= bottom_edge - edge_band
+        || pointer.y >= work_bottom_edge - edge_band;
+
+    let in_top_corner = pointer.y <= work_top_edge + corner_span;
+    let in_bottom_corner = pointer.y >= work_bottom_edge - corner_span;
+    let in_left_corner = pointer.x <= left_edge + corner_span;
+    let in_right_corner = pointer.x >= right_edge - corner_span;
+
+    if (near_left && in_top_corner) || (near_top && in_left_corner) {
+        return Some(AreaShare::from_fractions(0.0, 0.0, 0.5, 0.5));
+    }
+    if (near_right && in_top_corner) || (near_top && in_right_corner) {
+        return Some(AreaShare::from_fractions(0.5, 0.0, 0.5, 0.5));
+    }
+    if (near_left && in_bottom_corner) || (near_bottom && in_left_corner) {
+        return Some(AreaShare::from_fractions(0.0, 0.5, 0.5, 0.5));
+    }
+    if (near_right && in_bottom_corner) || (near_bottom && in_right_corner) {
+        return Some(AreaShare::from_fractions(0.5, 0.5, 0.5, 0.5));
+    }
+    if near_top {
+        return Some(AreaShare::from_fractions(0.0, 0.0, 1.0, 1.0));
+    }
+    if near_left {
+        return Some(AreaShare::from_fractions(0.0, 0.0, 0.5, 1.0));
+    }
+    if near_right {
+        return Some(AreaShare::from_fractions(0.5, 0.0, 0.5, 1.0));
+    }
+    None
+}
+
+#[cfg(feature = "flutter")]
+pub(super) fn prepare_pending_move_restore(
+    frontend: &WaylandFrontend,
+    window: &Window,
+) -> Option<PendingMoveRestore> {
+    if frontend.window_is_layout_managed(window) {
+        return None;
+    }
+    let root = frontend.window_root_surface(window)?;
+    let surface_id = root.id();
+    let record = frontend.window_record_for_surface(&surface_id);
+    let shell_presentation = record.and_then(|record| record.shell_presentation);
+    let client_maximized =
+        ManagedWindow::new(window).is_some_and(|managed| managed.facts().client_state.maximized);
+
+    let (was_maximized, normal_geometry) = match shell_presentation {
+        Some(ShellWindowPresentation::Maximized { normal_geometry }) => (true, normal_geometry),
+        Some(ShellWindowPresentation::Area {
+            normal_geometry, ..
+        }) => (false, normal_geometry),
+        Some(ShellWindowPresentation::Fullscreen { .. }) => return None,
+        None if client_maximized => {
+            let saved = record
+                .and_then(|record| record.restore_geometry)
+                .unwrap_or_else(|| frontend.window_geometry_target(window));
+            (true, saved)
+        }
+        None => return None,
+    };
+
+    let start_content = frontend.window_geometry_target(window);
+    let margins = if was_maximized {
+        frontend.maximized_frame_for(window)
+    } else {
+        frontend.frame_for(window)
+    };
+    let start_frame = shell_frame_geometry(start_content, margins);
+    let work_area = frontend
+        .output_for_geometry(start_content)
+        .map(|entry| frontend.maximize_work_area(Some(&entry.output), entry.logical_geometry))
+        .unwrap_or(start_frame);
+
+    Some(PendingMoveRestore {
+        normal_geometry: bound_geometry_size(normal_geometry),
+        start_content,
+        start_frame,
+        work_area,
+        was_maximized,
+    })
+}
+
+#[cfg(feature = "flutter")]
+pub(in super::super) fn commit_pending_move_restore(
+    state: &mut RuntimeState,
+    window: &Window,
+    pending: PendingMoveRestore,
+    start_pointer: Point<f64, Logical>,
+    current_pointer: Point<f64, Logical>,
+) -> Rectangle<i32, Logical> {
+    clear_client_geometry_constraints(window);
+    let (new_margins, minimum, maximum) = {
+        let frontend = state.frontend_mut();
+        if let Some(root) = frontend.window_root_surface(window) {
+            let surface_id = root.id();
+            frontend.take_shell_presentation(&surface_id);
+            frontend.clear_restore_geometry(&surface_id);
+        }
+        let (minimum, maximum) = frontend.window_size_constraints(window);
+        (frontend.frame_for(window), minimum, maximum)
+    };
+    let target = compute_unmaximize_restore_geometry(
+        pending,
+        new_margins,
+        minimum,
+        maximum,
+        start_pointer,
+        current_pointer,
+    );
+    configure_shell_owned_geometry(state, window, target, WindowGeometryAuthority::Pending);
+    queue_window_action_for_window(state, window, WindowAction::Restore);
+    state.scene_sync.mark_dirty();
+    target
+}
+
+#[cfg(feature = "flutter")]
+pub(in super::super) fn detect_snap_zone_for_window(
+    frontend: &WaylandFrontend,
+    window: &Window,
+    pointer: Point<f64, Logical>,
+    previous: Option<&SnapZoneTarget>,
+) -> Option<SnapZoneTarget> {
+    if frontend.window_is_layout_managed(window)
+        || frontend.mobile_window_geometry(window).is_some()
+        || frontend.exact_window_geometry(window).is_some()
+        || frontend.managed_window_presentation(window).fullscreen
+    {
+        return None;
+    }
+    let pointer_i32 = Point::<i32, Logical>::from((
+        pointer.x.floor().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32,
+        pointer.y.floor().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32,
+    ));
+    let output = frontend
+        .outputs
+        .iter()
+        .find(|entry| entry.logical_geometry.contains(pointer_i32))
+        .or_else(|| frontend.output_for_geometry(frontend.window_geometry_target(window)))?;
+    let monitor_id = i64::try_from(output.id.0).ok()?;
+    let work_area = frontend.maximize_work_area(Some(&output.output), output.logical_geometry);
+    let previous_share = previous
+        .filter(|prev| prev.monitor_id == monitor_id)
+        .map(|prev| prev.share);
+    let share = detect_snap_zone_in_output(
+        pointer,
+        output.logical_geometry,
+        work_area,
+        previous_share,
+    )?;
+    let preview_frame = share.of(work_area);
+    Some(SnapZoneTarget {
+        monitor_id,
+        share,
+        preview_frame,
+        work_area,
+    })
+}
+
+#[cfg(feature = "flutter")]
+pub(in super::super) fn queue_snap_preview(
+    state: &mut RuntimeState,
+    window: &Window,
+    target: Option<&SnapZoneTarget>,
+    phase: WindowPlacementPhase,
+) {
+    let Some((window_id, monitor_id, workspace_id, geometry)) = state.wayland.as_ref().and_then(
+        |frontend| {
+            let root = frontend.window_root_surface(window)?;
+            let window_id = frontend.surface_id(&root)?;
+            let (monitor_id, workspace_id, geometry) = match target {
+                Some(target) => (
+                    target.monitor_id,
+                    i64::from(target.is_maximize()),
+                    WindowGeometry {
+                        x: f64::from(target.preview_frame.loc.x) - frontend.atlas_origin.x,
+                        y: f64::from(target.preview_frame.loc.y) - frontend.atlas_origin.y,
+                        width: f64::from(target.preview_frame.size.w),
+                        height: f64::from(target.preview_frame.size.h),
+                    },
+                ),
+                None => (
+                    0,
+                    0,
+                    WindowGeometry {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 1.0,
+                        height: 1.0,
+                    },
+                ),
+            };
+            Some((window_id, monitor_id, workspace_id, geometry))
+        },
+    ) else {
+        return;
+    };
+    state
+        .window_events
+        .pending
+        .push(PendingWindowEvent::Placement(
+            super::super::wire::WindowPlacement {
+                window_id,
+                monitor_id,
+                workspace_id,
+                phase,
+                change: WindowPlacementChange::SnapPreview,
+                geometry,
+            },
+        ));
+}
+
+#[cfg(feature = "flutter")]
+pub(in super::super) fn apply_aero_snap(
+    state: &mut RuntimeState,
+    window: &Window,
+    target: SnapZoneTarget,
+    normal_geometry: Rectangle<i32, Logical>,
+) -> Option<Rectangle<i32, Logical>> {
+    let normal_geometry = bound_geometry_size(normal_geometry);
+    let (root, margins, minimum, maximum) = {
+        let frontend = state.frontend();
+        let root = frontend.window_root_surface(window)?;
+        let margins = frontend.frame_at(window, target.work_area, target.is_maximize());
+        let (minimum, maximum) = frontend.window_size_constraints(window);
+        (root, margins, minimum, maximum)
+    };
+    let raw_content = shell_content_geometry(target.share.of(target.work_area), margins);
+    let content = Rectangle::new(
+        raw_content.loc,
+        Size::from((
+            constrain_dimension(raw_content.size.w, minimum.w, maximum.w),
+            constrain_dimension(raw_content.size.h, minimum.h, maximum.h),
+        )),
+    );
+    let surface_id = root.id();
+    if target.is_maximize() {
+        state.frontend_mut().set_shell_presentation(
+            &surface_id,
+            ShellWindowPresentation::Maximized { normal_geometry },
+        );
+        store_client_restore_geometry(state, &root, normal_geometry);
+        configure_shell_maximized_geometry(state, window, content, WindowGeometryAuthority::Shell);
+        state.frontend_mut().remember_window_placement(window);
+        queue_client_window_placement_for_monitor(
+            state,
+            window,
+            content,
+            content,
+            WindowPlacementPhase::End,
+            WindowPlacementChange::Move,
+        );
+        queue_window_action_for_window(state, window, WindowAction::Maximize);
+    } else {
+        state.frontend_mut().set_shell_presentation(
+            &surface_id,
+            ShellWindowPresentation::Area {
+                normal_geometry,
+                share: target.share,
+            },
+        );
+        configure_shell_owned_geometry(state, window, content, WindowGeometryAuthority::Shell);
+        state.frontend_mut().remember_window_placement(window);
+        queue_client_window_placement_for_monitor(
+            state,
+            window,
+            content,
+            content,
+            WindowPlacementPhase::End,
+            WindowPlacementChange::Move,
+        );
+    }
+    state.scene_sync.mark_dirty();
+    Some(content)
 }
 
 #[cfg(feature = "flutter")]
@@ -3181,8 +3715,10 @@ mod tests {
     use smithay::utils::{Logical, Point, Rectangle, Size};
 
     use super::{
-        ShellFrame, ShellFrames, authoritative_geometry_rejects_configure, configured_window_size,
-        shell_content_geometry, shell_frame_geometry,
+        AreaShare, ClientStateRequestKind, ClientWindowState, PendingMoveRestore, ShellFrame,
+        ShellFrames, authoritative_geometry_rejects_configure, client_state_exit_is_active,
+        compute_unmaximize_restore_geometry, configured_window_size, detect_snap_zone_in_output,
+        preserves_client_state_geometry, shell_content_geometry, shell_frame_geometry,
     };
 
     fn rect(x: i32, y: i32, width: i32, height: i32) -> Rectangle<i32, Logical> {
@@ -3308,5 +3844,171 @@ mod tests {
             ShellFrames::default().without_title_bar(),
             ShellFrames::default()
         );
+    }
+
+    #[test]
+    fn unmaximize_drag_restores_normal_size_and_anchors_proportionally_under_pointer() {
+        let title_bar = ShellFrame {
+            left: 1,
+            top: 40,
+            right: 1,
+            bottom: 1,
+        };
+        let work_area = rect(0, 33, 1920, 995);
+        let pending = PendingMoveRestore {
+            normal_geometry: rect(200, 150, 900, 600),
+            start_content: rect(0, 73, 1920, 955),
+            start_frame: work_area,
+            work_area,
+            was_maximized: true,
+        };
+        // Pointer grabbed near 75% across the maximized title bar and moved down 12px.
+        let start_pointer = Point::<f64, Logical>::from((1440.0, 53.0));
+        let current_pointer = Point::<f64, Logical>::from((1440.0, 65.0));
+        let restored = compute_unmaximize_restore_geometry(
+            pending,
+            title_bar,
+            Size::from((0, 0)),
+            Size::from((0, 0)),
+            start_pointer,
+            current_pointer,
+        );
+        assert_eq!(restored.size, Size::from((900, 600)));
+        let restored_frame = shell_frame_geometry(restored, title_bar);
+        // Pointer stays at ~75% across the restored frame width and inside its title bar.
+        let expected_x = (1440.0_f64 - 0.75 * 902.0).round() as i32;
+        assert_eq!(restored_frame.loc.x, expected_x);
+        assert_eq!(restored_frame.loc.y, 45);
+    }
+
+    #[test]
+    fn unmaximize_drag_uses_fallback_floating_size_when_saved_size_is_also_maximized() {
+        let work_area = rect(0, 0, 1920, 1028);
+        let pending = PendingMoveRestore {
+            normal_geometry: rect(0, 40, 1920, 988),
+            start_content: rect(0, 40, 1920, 988),
+            start_frame: work_area,
+            work_area,
+            was_maximized: true,
+        };
+        let restored = compute_unmaximize_restore_geometry(
+            pending,
+            ShellFrame::NONE,
+            Size::from((0, 0)),
+            Size::from((0, 0)),
+            Point::from((960.0, 20.0)),
+            Point::from((960.0, 32.0)),
+        );
+        assert_eq!(restored.size, Size::from((1440, 771)));
+    }
+
+    #[test]
+    fn aero_snap_detects_edges_corners_and_top_maximize() {
+        let output = rect(0, 0, 1920, 1080);
+        let work = rect(0, 33, 1920, 995);
+
+        // Top edge -> maximize.
+        assert_eq!(
+            detect_snap_zone_in_output(Point::from((960.0, 35.0)), output, work, None),
+            Some(AreaShare::from_fractions(0.0, 0.0, 1.0, 1.0))
+        );
+        // Left & right halves.
+        assert_eq!(
+            detect_snap_zone_in_output(Point::from((4.0, 500.0)), output, work, None),
+            Some(AreaShare::from_fractions(0.0, 0.0, 0.5, 1.0))
+        );
+        assert_eq!(
+            detect_snap_zone_in_output(Point::from((1916.0, 500.0)), output, work, None),
+            Some(AreaShare::from_fractions(0.5, 0.0, 0.5, 1.0))
+        );
+        // All four 1/4 corners.
+        assert_eq!(
+            detect_snap_zone_in_output(Point::from((4.0, 40.0)), output, work, None),
+            Some(AreaShare::from_fractions(0.0, 0.0, 0.5, 0.5))
+        );
+        assert_eq!(
+            detect_snap_zone_in_output(Point::from((1916.0, 40.0)), output, work, None),
+            Some(AreaShare::from_fractions(0.5, 0.0, 0.5, 0.5))
+        );
+        assert_eq!(
+            detect_snap_zone_in_output(Point::from((4.0, 1020.0)), output, work, None),
+            Some(AreaShare::from_fractions(0.0, 0.5, 0.5, 0.5))
+        );
+        assert_eq!(
+            detect_snap_zone_in_output(Point::from((1916.0, 1020.0)), output, work, None),
+            Some(AreaShare::from_fractions(0.5, 0.5, 0.5, 0.5))
+        );
+        // Center of screen -> no snap.
+        assert_eq!(
+            detect_snap_zone_in_output(Point::from((960.0, 540.0)), output, work, None),
+            None
+        );
+    }
+
+    #[test]
+    fn identical_flutter_configure_echo_preserves_client_maximized_and_fullscreen() {
+        let maximized_rect = rect(0, 33, 2048, 1067);
+        let moved_rect = rect(120, 90, 1280, 720);
+        let maximized_state = ClientWindowState {
+            maximized: true,
+            ..ClientWindowState::default()
+        };
+        let fullscreen_state = ClientWindowState {
+            fullscreen: true,
+            ..ClientWindowState::default()
+        };
+        assert!(preserves_client_state_geometry(
+            maximized_state,
+            maximized_rect,
+            maximized_rect
+        ));
+        assert!(!preserves_client_state_geometry(
+            maximized_state,
+            maximized_rect,
+            moved_rect
+        ));
+        assert!(preserves_client_state_geometry(
+            fullscreen_state,
+            maximized_rect,
+            maximized_rect
+        ));
+        assert!(!preserves_client_state_geometry(
+            ClientWindowState::default(),
+            maximized_rect,
+            maximized_rect
+        ));
+    }
+
+    #[test]
+    fn inactive_client_exit_requests_do_not_activate_restore_path() {
+        let snapped_floating = ClientWindowState::default();
+        let maximized = ClientWindowState {
+            maximized: true,
+            ..ClientWindowState::default()
+        };
+        let fullscreen = ClientWindowState {
+            fullscreen: true,
+            ..ClientWindowState::default()
+        };
+        assert!(!client_state_exit_is_active(
+            ClientStateRequestKind::Unfullscreen,
+            snapped_floating
+        ));
+        assert!(!client_state_exit_is_active(
+            ClientStateRequestKind::Unmaximize,
+            snapped_floating
+        ));
+        assert!(!client_state_exit_is_active(
+            ClientStateRequestKind::Unfullscreen,
+            maximized
+        ));
+        assert!(client_state_exit_is_active(
+            ClientStateRequestKind::Unmaximize,
+            maximized
+        ));
+        assert!(client_state_exit_is_active(
+            ClientStateRequestKind::Unfullscreen,
+            fullscreen
+        ));
     }
 }

@@ -58,6 +58,8 @@ enum ScrollingLayoutWheelUpDirection { left, right }
 
 enum WorkspaceSwitchingOrientation { horizontal, vertical }
 
+enum TaskbarIconAlignment { center, left }
+
 const int minimumWorkspaceCount = 2;
 const int maximumWorkspaceCount = 9;
 const int defaultWorkspaceCount = 4;
@@ -387,7 +389,7 @@ class ShellAnimationSettings {
 class ShellLayoutSettings {
   const ShellLayoutSettings({
     this.windowLayout = DesktopWindowLayout.stacking,
-    this.windowFrames = false,
+    this.windowFrames = true,
     this.keyboardResizeStep = '2%',
     this.scrollingLayoutPreserveSwapSizes = true,
     this.scrollingLayoutWheelSpeed = scrollingLayoutWheelSpeedDefault,
@@ -399,7 +401,9 @@ class ShellLayoutSettings {
     this.systemBarSide = SystemBarSide.top,
     this.systemBarOutputNames = const <String>[],
     this.systemBarThickness = 33,
-    this.maximizePadding = 8,
+    this.maximizePadding = 0,
+    this.taskbarIconAlignment = TaskbarIconAlignment.center,
+    this.topBarEnabled = true,
     this.minimizedWindowPlacement = MinimizedWindowPlacement.offscreen,
     this.clipboardTrayEdge = ClipboardTrayEdge.bottom,
     this.clipboardTrayExtent = clipboardTrayDefaultExtent,
@@ -424,6 +428,8 @@ class ShellLayoutSettings {
   final List<String> systemBarOutputNames;
   final double systemBarThickness;
   final double maximizePadding;
+  final TaskbarIconAlignment taskbarIconAlignment;
+  final bool topBarEnabled;
   final MinimizedWindowPlacement minimizedWindowPlacement;
   final ClipboardTrayEdge clipboardTrayEdge;
   final double clipboardTrayExtent;
@@ -443,6 +449,8 @@ class ShellLayoutSettings {
     List<String>? systemBarOutputNames,
     double? systemBarThickness,
     double? maximizePadding,
+    TaskbarIconAlignment? taskbarIconAlignment,
+    bool? topBarEnabled,
     MinimizedWindowPlacement? minimizedWindowPlacement,
     ClipboardTrayEdge? clipboardTrayEdge,
     double? clipboardTrayExtent,
@@ -471,6 +479,8 @@ class ShellLayoutSettings {
       ),
       systemBarThickness: systemBarThickness ?? this.systemBarThickness,
       maximizePadding: maximizePadding ?? this.maximizePadding,
+      taskbarIconAlignment: taskbarIconAlignment ?? this.taskbarIconAlignment,
+      topBarEnabled: topBarEnabled ?? this.topBarEnabled,
       minimizedWindowPlacement:
           minimizedWindowPlacement ?? this.minimizedWindowPlacement,
       clipboardTrayEdge: clipboardTrayEdge ?? this.clipboardTrayEdge,
@@ -496,6 +506,8 @@ class ShellLayoutSettings {
         listEquals(other.systemBarOutputNames, systemBarOutputNames) &&
         other.systemBarThickness == systemBarThickness &&
         other.maximizePadding == maximizePadding &&
+        other.taskbarIconAlignment == taskbarIconAlignment &&
+        other.topBarEnabled == topBarEnabled &&
         other.minimizedWindowPlacement == minimizedWindowPlacement &&
         other.clipboardTrayEdge == clipboardTrayEdge &&
         other.clipboardTrayExtent == clipboardTrayExtent;
@@ -516,6 +528,8 @@ class ShellLayoutSettings {
     Object.hashAll(systemBarOutputNames),
     systemBarThickness,
     maximizePadding,
+    taskbarIconAlignment,
+    topBarEnabled,
     minimizedWindowPlacement,
     clipboardTrayEdge,
     clipboardTrayExtent,
@@ -1318,7 +1332,7 @@ class ShellSettings {
 
   // Blur levels are additive in schema 9. Keep emitting the derived legacy
   // sigma so older shells can read settings written by this version.
-  static const int schemaVersion = 30;
+  static const int schemaVersion = 31;
 
   final InputDeckSettings inputDeck;
   final ShellLocalizationSettings localization;
@@ -1535,6 +1549,12 @@ class ShellSettings {
       }
       if (layout.maximizePadding != before.maximizePadding) {
         section['maximizePadding'] = layout.maximizePadding;
+      }
+      if (layout.taskbarIconAlignment != before.taskbarIconAlignment) {
+        section['taskbarIconAlignment'] = layout.taskbarIconAlignment.name;
+      }
+      if (layout.topBarEnabled != before.topBarEnabled) {
+        section['topBarEnabled'] = layout.topBarEnabled;
       }
       if (layout.minimizedWindowPlacement != before.minimizedWindowPlacement) {
         section['minimizedWindowPlacement'] =
@@ -1754,6 +1774,8 @@ class ShellSettings {
         'systemBarOutputs': layout.systemBarOutputNames,
         'systemBarThickness': layout.systemBarThickness,
         'maximizePadding': layout.maximizePadding,
+        'taskbarIconAlignment': layout.taskbarIconAlignment.name,
+        'topBarEnabled': layout.topBarEnabled,
         'minimizedWindowPlacement': layout.minimizedWindowPlacement.name,
         'clipboardTrayEdge': layout.clipboardTrayEdge.name,
         'clipboardTrayExtent': layout.clipboardTrayExtent,
@@ -2059,6 +2081,14 @@ class ShellSettings {
           0,
           64,
         ),
+        taskbarIconAlignment: _enumValue(
+          TaskbarIconAlignment.values,
+          layoutJson['taskbarIconAlignment'],
+          defaults.layout.taskbarIconAlignment,
+        ),
+        topBarEnabled: layoutJson['topBarEnabled'] is bool
+            ? layoutJson['topBarEnabled'] as bool
+            : defaults.layout.topBarEnabled,
         minimizedWindowPlacement: _enumValue(
           MinimizedWindowPlacement.values,
           layoutJson['minimizedWindowPlacement'],

@@ -18,10 +18,12 @@ class WindowsTaskbar extends StatelessWidget {
   const WindowsTaskbar({
     required this.monitorId,
     required this.services,
+    this.leftAligned = false,
     super.key,
   });
   final int monitorId;
   final ShellServices services;
+  final bool leftAligned;
 
   // Deriving a scheme from a seed solves dozens of HCT colors (about 1 ms on
   // the Pad 4), so the theme is reused while the accent and brightness stay.
@@ -65,7 +67,10 @@ class WindowsTaskbar extends StatelessWidget {
                   .where((device) => device != PointerDeviceKind.mouse)
                   .toSet(),
             ),
-            child: _TaskbarSurface(monitorId: monitorId),
+            child: _TaskbarSurface(
+              monitorId: monitorId,
+              leftAligned: leftAligned,
+            ),
           ),
         ),
       ),
@@ -74,8 +79,12 @@ class WindowsTaskbar extends StatelessWidget {
 }
 
 class _TaskbarSurface extends ConsumerWidget {
-  const _TaskbarSurface({required this.monitorId});
+  const _TaskbarSurface({
+    required this.monitorId,
+    required this.leftAligned,
+  });
   final int monitorId;
+  final bool leftAligned;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -140,6 +149,7 @@ class _TaskbarSurface extends ConsumerWidget {
                                     monitorId: monitorId,
                                     centerX:
                                         stripWidth / 2 + 2 - workspaceWidth,
+                                    leftAligned: leftAligned,
                                     launcher: const _StartButton(),
                                   ),
                                 ),

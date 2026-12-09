@@ -22,7 +22,7 @@ use denial_core::portal_protocol::{
 use tracing::{info, warn};
 use zbus::blocking::Connection;
 use zbus::blocking::connection::Builder as ConnectionBuilder;
-use zbus::zvariant::{OwnedValue, Structure};
+use zbus::zvariant::{OwnedValue, Str, Structure};
 
 const SERVICE_NAME: &str = "org.freedesktop.impl.portal.desktop.denial";
 #[cfg(test)]
@@ -32,6 +32,9 @@ const INTERFACE_NAME: &str = "org.freedesktop.impl.portal.Settings";
 const APPEARANCE_NAMESPACE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME_KEY: &str = "color-scheme";
 const ACCENT_COLOR_KEY: &str = "accent-color";
+const WM_PREFERENCES_NAMESPACE: &str = "org.gnome.desktop.wm.preferences";
+const BUTTON_LAYOUT_KEY: &str = "button-layout";
+const DEFAULT_BUTTON_LAYOUT: &str = ":minimize,maximize,close";
 /// Denial's Polkit agent, which also draws Access requests.
 const DEFAULT_DIALOG_PROGRAM: &str = "/usr/lib/denial-apps/polkit";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -69,6 +72,8 @@ impl SettingsInterface {
                 ACCENT_COLOR_KEY => return Ok(accent_color_value(snapshot.accent_color)),
                 _ => {}
             }
+        } else if namespace == WM_PREFERENCES_NAMESPACE && key == BUTTON_LAYOUT_KEY {
+            return Ok(button_layout_value());
         }
         Err(SettingsError::NotFound(format!(
             "unknown setting {namespace}/{key}"
@@ -77,23 +82,30 @@ impl SettingsInterface {
 
     #[zbus(name = "ReadAll", out_args("value"))]
     fn read_all(&self, namespaces: Vec<String>) -> SettingsValues {
-        if !namespace_matches(&namespaces, APPEARANCE_NAMESPACE) {
-            return HashMap::new();
+        let mut values = SettingsValues::new();
+        if namespace_matches(&namespaces, APPEARANCE_NAMESPACE) {
+            let snapshot = self.snapshot();
+            values.insert(
+                APPEARANCE_NAMESPACE.to_owned(),
+                HashMap::from([
+                    (
+                        COLOR_SCHEME_KEY.to_owned(),
+                        OwnedValue::from(snapshot.portal_color_scheme),
+                    ),
+                    (
+                        ACCENT_COLOR_KEY.to_owned(),
+                        accent_color_value(snapshot.accent_color),
+                    ),
+                ]),
+            );
         }
-        let snapshot = self.snapshot();
-        HashMap::from([(
-            APPEARANCE_NAMESPACE.to_owned(),
-            HashMap::from([
-                (
-                    COLOR_SCHEME_KEY.to_owned(),
-                    OwnedValue::from(snapshot.portal_color_scheme),
-                ),
-                (
-                    ACCENT_COLOR_KEY.to_owned(),
-                    accent_color_value(snapshot.accent_color),
-                ),
-            ]),
-        )])
+        if namespace_matches(&namespaces, WM_PREFERENCES_NAMESPACE) {
+            values.insert(
+                WM_PREFERENCES_NAMESPACE.to_owned(),
+                HashMap::from([(BUTTON_LAYOUT_KEY.to_owned(), button_layout_value())]),
+            );
+        }
+        values
     }
 
     #[zbus(property, name = "version")]
@@ -122,6 +134,10 @@ impl SettingsInterface {
 fn accent_color_value(accent: denial_core::portal_protocol::DesktopAccentColor) -> OwnedValue {
     OwnedValue::try_from(Structure::from(accent.portal_value()))
         .expect("an owned f64 accent structure is always representable")
+}
+
+fn button_layout_value() -> OwnedValue {
+    OwnedValue::from(Str::from_static(DEFAULT_BUTTON_LAYOUT))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -571,6 +587,44 @@ mod tests {
     trait SettingsFrontendTest {
         #[zbus(name = "ReadOne")]
         fn read_one(&self, namespace: &str, key: &str) -> zbus::Result<OwnedValue>;
+    }
+
+    #[test]
+    fn settings_interface_exposes_windows_button_layout() {
+        let interface = SettingsInterface {
+            cache: Arc::new(RwLock::new(Cache {
+                snapshot: DesktopThemeSnapshot::new(1, DesktopColorSchemePreference::PreferDark),
+            })),
+        };
+        let value = interface
+            .read(WM_PREFERENCES_NAMESPACE, BUTTON_LAYOUT_KEY)
+            .expect("read button-layout");
+        assert_eq!(
+            String::try_from(value).expect("string button-layout"),
+            DEFAULT_BUTTON_LAYOUT
+        );
+
+        let wm_only = interface.read_all(vec![WM_PREFERENCES_NAMESPACE.to_owned()]);
+        assert!(!wm_only.contains_key(APPEARANCE_NAMESPACE));
+        assert_eq!(
+            String::try_from(
+                wm_only[WM_PREFERENCES_NAMESPACE][BUTTON_LAYOUT_KEY]
+                    .try_clone()
+                    .expect("clone button-layout")
+            )
+            .expect("string button-layout"),
+            DEFAULT_BUTTON_LAYOUT
+        );
+
+        let all = interface.read_all(Vec::new());
+        assert!(all.contains_key(APPEARANCE_NAMESPACE));
+        assert!(all.contains_key(WM_PREFERENCES_NAMESPACE));
+
+        assert!(
+            interface
+                .read(WM_PREFERENCES_NAMESPACE, "action-double-click-titlebar")
+                .is_err()
+        );
     }
 
     #[test]

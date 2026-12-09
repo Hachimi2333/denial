@@ -30,6 +30,7 @@ import 'desktop_panel_hover_controller.dart';
 import 'settings_application.dart';
 import '../color_tuning/color_tuning_action.dart';
 import '../color_tuning/color_tuning_controller.dart';
+import 'show_desktop_action.dart';
 import 'desktop_scene.dart';
 import 'desktop_scene_selection.dart';
 import 'desktop_window_coordinator.dart';
@@ -1120,6 +1121,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
       actions: <ShellAction>[
         ...ref.watch(desktopActionsProvider),
         ColorTuningAction(ref.read(colorTuningProvider.notifier).toggle),
+        ShowDesktopAction(ref.read(desktopVisibleProvider.notifier).toggle),
       ],
       services: DesktopShellServices(
         ref: ref,

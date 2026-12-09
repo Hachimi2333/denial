@@ -93,12 +93,12 @@ void main() {
           expect(bridge.requests, hasLength(1));
           expect(bridge.requests.last.side, SystemBarSide.bottom);
           expect(bridge.requests.last.monitorIds, [7]);
-          expect(bridge.requests.last.systemBarThickness, 60);
-          expect(bridge.requests.last.maximizePadding, 8);
+          expect(bridge.requests.last.systemBarThickness, 52);
+          expect(bridge.requests.last.maximizePadding, 0);
           var layout = container.read(displayLayoutProvider)!;
           expect(
             layout.workAreaOf(layout.outputs.single),
-            const Rect.fromLTWH(8, 8, 1904, 1012),
+            const Rect.fromLTWH(0, 0, 1920, 1028),
           );
 
           controller.applyShellConfiguration(
@@ -121,14 +121,14 @@ void main() {
           enterDesktop();
           expect(bridge.requests, hasLength(3));
           expect(bridge.requests.last.monitorIds, [7]);
-          expect(bridge.requests.last.maximizePadding, 8);
+          expect(bridge.requests.last.maximizePadding, 0);
           // A late topology packet from the mobile scene must also be repaired.
           bridge.emit(mobile);
           expect(bridge.requests, hasLength(4));
           layout = container.read(displayLayoutProvider)!;
           expect(
             layout.workAreaOf(layout.outputs.single),
-            const Rect.fromLTWH(8, 8, 1904, 1012),
+            const Rect.fromLTWH(0, 0, 1920, 1028),
           );
         } finally {
           container.dispose();

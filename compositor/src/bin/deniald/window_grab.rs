@@ -20,7 +20,9 @@ use smithay::xwayland::xwm::ResizeEdge as X11ResizeEdge;
 
 use super::RuntimeState;
 #[cfg(feature = "flutter")]
-use super::wayland_frontend::LayoutDropTarget;
+use super::wayland_frontend::{
+    LayoutDropTarget, MOVE_UNMAXIMIZE_DRAG_THRESHOLD, PendingMoveRestore, SnapZoneTarget,
+};
 #[cfg(feature = "flutter")]
 use super::window_layout::LayoutResizeEdges;
 #[cfg(feature = "flutter")]
@@ -239,12 +241,29 @@ fn window_accepts_grab_updates(data: &RuntimeState, window: &Window) -> bool {
             .is_some_and(|frontend| frontend.window_accepts_grab_updates(window))
 }
 
+#[cfg(feature = "flutter")]
+fn window_accepts_pending_move_restore_updates(data: &RuntimeState, window: &Window) -> bool {
+    window_is_mapped(data, window)
+        && data
+            .wayland
+            .as_ref()
+            .is_some_and(|frontend| frontend.window_accepts_pending_move_restore_updates(window))
+}
+
 pub(super) struct MoveSurfaceGrab {
     start_data: GrabStartData<RuntimeState>,
     window: Window,
     initial_location: Point<i32, Logical>,
     last_pointer_location: Point<f64, Logical>,
     forward_buttons: bool,
+    #[cfg(feature = "flutter")]
+    pending_restore: Option<PendingMoveRestore>,
+    #[cfg(feature = "flutter")]
+    placement_started: bool,
+    #[cfg(feature = "flutter")]
+    pre_drag_normal_geometry: Option<Rectangle<i32, Logical>>,
+    #[cfg(feature = "flutter")]
+    active_snap: Option<SnapZoneTarget>,
 }
 
 impl MoveSurfaceGrab {
@@ -260,6 +279,37 @@ impl MoveSurfaceGrab {
             initial_location,
             last_pointer_location,
             forward_buttons: true,
+            #[cfg(feature = "flutter")]
+            pending_restore: None,
+            #[cfg(feature = "flutter")]
+            placement_started: true,
+            #[cfg(feature = "flutter")]
+            pre_drag_normal_geometry: None,
+            #[cfg(feature = "flutter")]
+            active_snap: None,
+        }
+    }
+
+    #[cfg(feature = "flutter")]
+    pub(super) fn new_with_restore(
+        start_data: GrabStartData<RuntimeState>,
+        window: Window,
+        initial_location: Point<i32, Logical>,
+        pending_restore: Option<PendingMoveRestore>,
+        pre_drag_normal_geometry: Option<Rectangle<i32, Logical>>,
+    ) -> Self {
+        let last_pointer_location = start_data.location;
+        let placement_started = pending_restore.is_none();
+        Self {
+            start_data,
+            window,
+            initial_location,
+            last_pointer_location,
+            forward_buttons: true,
+            pending_restore,
+            placement_started,
+            pre_drag_normal_geometry,
+            active_snap: None,
         }
     }
 
@@ -267,18 +317,25 @@ impl MoveSurfaceGrab {
     /// through Smithay so its physical pressed-button bookkeeping remains
     /// correct, but are not leaked to the client below the SUPER binding.
     #[cfg(feature = "flutter")]
-    pub(super) fn new_compositor(
+    pub(super) fn new_compositor_with_restore(
         start_data: GrabStartData<RuntimeState>,
         window: Window,
         initial_location: Point<i32, Logical>,
+        pending_restore: Option<PendingMoveRestore>,
+        pre_drag_normal_geometry: Option<Rectangle<i32, Logical>>,
     ) -> Self {
         let last_pointer_location = start_data.location;
+        let placement_started = pending_restore.is_none();
         Self {
             start_data,
             window,
             initial_location,
             last_pointer_location,
             forward_buttons: false,
+            pending_restore,
+            placement_started,
+            pre_drag_normal_geometry,
+            active_snap: None,
         }
     }
 }
@@ -292,11 +349,47 @@ impl PointerGrab<RuntimeState> for MoveSurfaceGrab {
         event: &MotionEvent,
     ) {
         handle.motion(data, None, event);
+        self.last_pointer_location = event.location;
+
+        #[cfg(feature = "flutter")]
+        if self.pending_restore.is_some() {
+            if !window_accepts_pending_move_restore_updates(data, &self.window) {
+                handle.unset_grab(self, data, event.serial, event.time, true);
+                return;
+            }
+            let delta = event.location - self.start_data.location;
+            if !delta.x.is_finite()
+                || !delta.y.is_finite()
+                || delta.x.hypot(delta.y) < MOVE_UNMAXIMIZE_DRAG_THRESHOLD
+            {
+                return;
+            }
+            let pending = self.pending_restore.take().expect("checked is_some");
+            let restored = super::wayland_frontend::commit_pending_move_restore(
+                data,
+                &self.window,
+                pending,
+                self.start_data.location,
+                event.location,
+            );
+            self.initial_location = restored.loc;
+            self.start_data.location = event.location;
+            self.pre_drag_normal_geometry = Some(restored);
+            self.placement_started = true;
+            super::wayland_frontend::queue_window_placement(
+                data,
+                &self.window,
+                restored,
+                WindowPlacementPhase::Begin,
+                WindowPlacementChange::Move,
+            );
+            return;
+        }
+
         if !window_accepts_grab_updates(data, &self.window) {
             handle.unset_grab(self, data, event.serial, event.time, true);
             return;
         }
-        self.last_pointer_location = event.location;
         let Some(location) = translated_move_location(
             self.initial_location,
             self.start_data.location,
@@ -320,6 +413,29 @@ impl PointerGrab<RuntimeState> for MoveSurfaceGrab {
                 WindowPlacementPhase::Update,
                 WindowPlacementChange::Move,
             );
+            let next_snap = super::wayland_frontend::detect_snap_zone_for_window(
+                data.frontend(),
+                &self.window,
+                event.location,
+                self.active_snap.as_ref(),
+            );
+            if next_snap != self.active_snap {
+                let phase = match (self.active_snap, next_snap) {
+                    (None, Some(_)) => Some(WindowPlacementPhase::Begin),
+                    (Some(_), Some(_)) => Some(WindowPlacementPhase::Update),
+                    (Some(_), None) => Some(WindowPlacementPhase::End),
+                    (None, None) => None,
+                };
+                if let Some(phase) = phase {
+                    super::wayland_frontend::queue_snap_preview(
+                        data,
+                        &self.window,
+                        next_snap.as_ref(),
+                        phase,
+                    );
+                }
+                self.active_snap = next_snap;
+            }
         }
         // The placement event is the authoritative high-rate Flutter update.
         // Rebuilding the complete surface snapshot for every pointer sample is
@@ -355,7 +471,31 @@ impl PointerGrab<RuntimeState> for MoveSurfaceGrab {
                 .set_compositor_pointer_grab_active(false);
         }
         #[cfg(feature = "flutter")]
-        if window_accepts_grab_updates(data, &self.window) {
+        if let Some(snap) = self.active_snap.take() {
+            super::wayland_frontend::queue_snap_preview(
+                data,
+                &self.window,
+                None,
+                WindowPlacementPhase::End,
+            );
+            if self.placement_started && window_accepts_grab_updates(data, &self.window) {
+                let normal_geometry = self
+                    .pre_drag_normal_geometry
+                    .unwrap_or_else(|| data.frontend().window_geometry_target(&self.window));
+                if super::wayland_frontend::apply_aero_snap(
+                    data,
+                    &self.window,
+                    snap,
+                    normal_geometry,
+                )
+                .is_some()
+                {
+                    return;
+                }
+            }
+        }
+        #[cfg(feature = "flutter")]
+        if self.placement_started && window_accepts_grab_updates(data, &self.window) {
             let current = data.frontend().window_geometry_target(&self.window);
             let initial = Rectangle::new(self.initial_location, current.size);
             let geometry = if super::wayland_frontend::finish_desk_window_drag(
