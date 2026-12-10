@@ -463,6 +463,79 @@ class DenialWindow {
     }
   }
 
+  /// Returns the client's committed physical pixel dimensions for the window's
+  /// content area when a single upright native-scale texture covers it without
+  /// outer shadow margins (or via a composed [clientTexture]).
+  ///
+  /// At fractional scales, clients may round buffer dimensions with round,
+  /// floor, ceil, ties-to-even, or Xwayland `client_scale` arithmetic. Sizing
+  /// the aligned desktop content box directly to this committed pixel extent
+  /// avoids both 1px transparent seams and forced bilinear stretching.
+  Size? preferredContentDevicePixels(
+    double devicePixelRatio, {
+    Size? targetContentSize,
+  }) {
+    if (!devicePixelRatio.isFinite || devicePixelRatio <= 0.0) {
+      return null;
+    }
+    final content = presentationCoordinateRect;
+    if (content.isEmpty) {
+      return null;
+    }
+    if (targetContentSize != null &&
+        ((content.width - targetContentSize.width).abs() > 0.05 ||
+            (content.height - targetContentSize.height).abs() > 0.05)) {
+      return null;
+    }
+    bool isIntegral(double value) =>
+        value.isFinite && (value - value.roundToDouble()).abs() < 0.001;
+    Size? match(double sourceWidth, double sourceHeight) {
+      if (!isIntegral(sourceWidth) ||
+          !isIntegral(sourceHeight) ||
+          sourceWidth < 1.0 ||
+          sourceHeight < 1.0) {
+        return null;
+      }
+      if ((sourceWidth - content.width * devicePixelRatio).abs() <= 1.05 &&
+          (sourceHeight - content.height * devicePixelRatio).abs() <= 1.05) {
+        return Size(sourceWidth.roundToDouble(), sourceHeight.roundToDouble());
+      }
+      return null;
+    }
+
+    final client = clientTexture;
+    if (client != null &&
+        client.isValid &&
+        contentKind == DenialWindowContentKind.surfaceTree) {
+      return match(client.sourceWidth, client.sourceHeight);
+    }
+    if (surfaceLayers.isEmpty) {
+      if (textureId <= 0 ||
+          transform != 0 ||
+          !isIntegral(textureSourceX) ||
+          !isIntegral(textureSourceY)) {
+        return null;
+      }
+      return match(textureSourceWidth, textureSourceHeight);
+    }
+    final layers = paintedMainSurfaceLayers;
+    if (layers.length != 1) {
+      return null;
+    }
+    final layer = layers.single;
+    if (layer.textureId <= 0 ||
+        layer.transform != 0 ||
+        (layer.surfaceX - content.left).abs() >= 0.001 ||
+        (layer.surfaceY - content.top).abs() >= 0.001 ||
+        (layer.surfaceWidth - content.width).abs() >= 0.001 ||
+        (layer.surfaceHeight - content.height).abs() >= 0.001 ||
+        !isIntegral(layer.textureSourceX) ||
+        !isIntegral(layer.textureSourceY)) {
+      return null;
+    }
+    return match(layer.textureSourceWidth, layer.textureSourceHeight);
+  }
+
   Rect mapSurfaceRect(DenialSurfaceLayer layer, Rect targetContentRect) {
     final source = presentationCoordinateRect;
     if (source.width <= 0.0 ||
@@ -478,6 +551,54 @@ class DenialWindow {
       targetContentRect.top + (layer.surfaceY - source.top) * scaleY,
       layer.surfaceWidth * scaleX,
       layer.surfaceHeight * scaleY,
+    );
+  }
+
+  /// Like [mapSurfaceRect], but snaps resting native-scale surfaces onto the
+  /// output's physical pixel grid at their committed 1:1 texel dimensions.
+  Rect mapAlignedSurfaceRect(
+    DenialSurfaceLayer layer,
+    Rect targetContentRect, {
+    double? devicePixelRatio,
+  }) {
+    final ratio = devicePixelRatio;
+    if (ratio == null ||
+        !ratio.isFinite ||
+        ratio <= 0.0 ||
+        layer.transform != 0) {
+      return mapSurfaceRect(layer, targetContentRect);
+    }
+    final source = presentationCoordinateRect;
+    if (source.width <= 0.0 ||
+        source.height <= 0.0 ||
+        targetContentRect.width <= 0.0 ||
+        targetContentRect.height <= 0.0) {
+      return Rect.zero;
+    }
+    bool isIntegral(double value) =>
+        value.isFinite && (value - value.roundToDouble()).abs() < 0.001;
+    final restingContent =
+        (targetContentRect.width - source.width).abs() * ratio <= 1.05 &&
+        (targetContentRect.height - source.height).abs() * ratio <= 1.05;
+    final nativeLayer =
+        isIntegral(layer.textureSourceX) &&
+        isIntegral(layer.textureSourceY) &&
+        isIntegral(layer.textureSourceWidth) &&
+        isIntegral(layer.textureSourceHeight) &&
+        layer.textureSourceWidth >= 1.0 &&
+        layer.textureSourceHeight >= 1.0 &&
+        (layer.textureSourceWidth - layer.surfaceWidth * ratio).abs() <= 1.05 &&
+        (layer.textureSourceHeight - layer.surfaceHeight * ratio).abs() <= 1.05;
+    if (!restingContent || !nativeLayer) {
+      return mapSurfaceRect(layer, targetContentRect);
+    }
+    final dx = ((layer.surfaceX - source.left) * ratio).roundToDouble() / ratio;
+    final dy = ((layer.surfaceY - source.top) * ratio).roundToDouble() / ratio;
+    return Rect.fromLTWH(
+      targetContentRect.left + dx,
+      targetContentRect.top + dy,
+      layer.textureSourceWidth.roundToDouble() / ratio,
+      layer.textureSourceHeight.roundToDouble() / ratio,
     );
   }
 

@@ -1110,7 +1110,7 @@ fn overlay_key(staged: &Staged, from: u32, region: [i32; 4]) -> Option<u64> {
         }
         key.write_u64(batch.content);
         key.write_usize(Arc::as_ptr(&batch.look) as usize);
-        key.write_u8(u8::from(batch.nearest));
+        key.write_u8(batch.nearest_mask);
         for draw in &staged.draws[batch.first.max(from) as usize..end as usize] {
             draw.hash_into(&staged.clips, &staged.edges, &mut key);
         }

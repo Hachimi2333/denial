@@ -430,7 +430,61 @@ fn fractional_scale_retains_exact_source_extent_inside_rounded_allocation() {
     plan = NativeWindowPlan::new(1, plan.canvas, 1.25, &layers).unwrap();
     assert_eq!((plan.width, plan.height), (2098, 1413));
     let vertices = plan.vertices(&plan.layers[0], [3356, 2260]).unwrap();
-    assert_eq!(vertices[3].position, [2097.5, 1412.5]);
+    // Non-native 2x layers fill the entire rounded plan image cleanly.
+    assert_eq!(vertices[3].position, [2098.0, 1413.0]);
+}
+
+#[test]
+fn fractional_scale_native_layers_snap_to_integer_pixels_across_scales() {
+    for scale in [1.1, 1.25, 4.0 / 3.0, 1.5, 1.75, 2.25] {
+        for shadow in [0.0, 14.0, 26.0] {
+            for width in 800..808 {
+                let w = f64::from(width);
+                let h = 600.0;
+                let canvas = ClientRect::new(shadow, shadow, w, h).unwrap();
+                let root_rect =
+                    ClientRect::new(0.0, 0.0, w + 2.0 * shadow, h + 2.0 * shadow).unwrap();
+                let sub_rect = ClientRect::new(shadow, shadow + 46.0, w, h - 46.0).unwrap();
+                let root_buf = [
+                    (root_rect.width * 2.0).round() as u32,
+                    (root_rect.height * 2.0).round() as u32,
+                ];
+                let sub_buf = [
+                    (sub_rect.width * scale).round() as u32,
+                    (sub_rect.height * scale).round() as u32,
+                ];
+                let mut root = surface(1, root_rect, root_buf);
+                root.opaque = false;
+                let sub = surface(2, sub_rect, sub_buf);
+                let plan = NativeWindowPlan::new(1, canvas, scale, &[root, sub]).unwrap();
+                assert_eq!(plan.width, (w * scale).round() as u32);
+                assert_eq!(plan.height, (h * scale).round() as u32);
+                // Hybrid window: layer 0 is 2x oversampled (not native), layer 1 is native 1:1.
+                assert!(!plan.layers[0].is_native_pixels(scale));
+                assert!(plan.layers[1].is_native_pixels(scale));
+                let sub_vertices = plan.vertices(&plan.layers[1], sub_buf).unwrap();
+                for vertex in sub_vertices {
+                    assert!(
+                        (vertex.position[0] - vertex.position[0].round()).abs() < 1e-5,
+                        "scale={scale} shadow={shadow} w={width} pos={:?}",
+                        vertex.position
+                    );
+                    assert!(
+                        (vertex.position[1] - vertex.position[1].round()).abs() < 1e-5,
+                        "scale={scale} shadow={shadow} w={width} pos={:?}",
+                        vertex.position
+                    );
+                }
+                let drawn_w = sub_vertices[1].position[0] - sub_vertices[0].position[0];
+                let uv_span_u = sub_vertices[1].uv[0] - sub_vertices[0].uv[0];
+                let texels_per_pixel_x = uv_span_u * sub_buf[0] as f32 / drawn_w;
+                assert!(
+                    (texels_per_pixel_x - 1.0).abs() < 1e-4,
+                    "scale={scale} shadow={shadow} w={width} texels_per_pixel_x={texels_per_pixel_x}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

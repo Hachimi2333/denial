@@ -105,8 +105,8 @@ bool canDrawWindowLayersDirectly({
   );
 }
 
-const double _nativePixelTolerance = 1.0;
-const double _coverageTolerance = 0.001;
+const double _nativePixelTolerance = 1.05;
+const double _coverageTolerance = 0.01;
 
 bool _sourceMatchesOutputPixels({
   required Size targetSize,
@@ -116,14 +116,20 @@ bool _sourceMatchesOutputPixels({
   final ratio = devicePixelRatio.isFinite && devicePixelRatio > 0.0
       ? devicePixelRatio
       : 1.0;
-  final sourceOriginIsIntegral =
-      (sourceRect.left - sourceRect.left.roundToDouble()).abs() < 0.001 &&
-      (sourceRect.top - sourceRect.top.roundToDouble()).abs() < 0.001;
-  return sourceOriginIsIntegral &&
+  bool isIntegral(double value) =>
+      (value - value.roundToDouble()).abs() < 0.001;
+  final sourceIsIntegral =
+      isIntegral(sourceRect.left) &&
+      isIntegral(sourceRect.top) &&
+      isIntegral(sourceRect.width) &&
+      isIntegral(sourceRect.height);
+  return sourceIsIntegral &&
       sourceRect.width + _coverageTolerance >= targetSize.width * ratio &&
       sourceRect.height + _coverageTolerance >= targetSize.height * ratio &&
-      sourceRect.width - targetSize.width * ratio <= _nativePixelTolerance &&
-      sourceRect.height - targetSize.height * ratio <= _nativePixelTolerance;
+      (sourceRect.width - targetSize.width * ratio).abs() <=
+          _nativePixelTolerance &&
+      (sourceRect.height - targetSize.height * ratio).abs() <=
+          _nativePixelTolerance;
 }
 
 FilterQuality _effectiveTextureFilterQuality({
@@ -189,6 +195,8 @@ class WindowSurfaceTree extends StatelessWidget {
         }
 
         final targetRect = Offset.zero & target;
+        final devicePixelRatio =
+            presentationScale ?? MediaQuery.devicePixelRatioOf(context);
         return ClipRect(
           child: Stack(
             clipBehavior: Clip.hardEdge,
@@ -203,7 +211,13 @@ class WindowSurfaceTree extends StatelessWidget {
                 if (layer.textureId > 0)
                   Positioned.fromRect(
                     key: ValueKey(layer.surfaceId),
-                    rect: window.mapSurfaceRect(layer, targetRect),
+                    rect: window.mapAlignedSurfaceRect(
+                      layer,
+                      targetRect,
+                      devicePixelRatio: filterQuality == FilterQuality.none
+                          ? devicePixelRatio
+                          : null,
+                    ),
                     child: SurfaceLayerTexture(
                       layer: layer,
                       filterQuality: filterQuality,
@@ -567,21 +581,22 @@ class _RenderExternalTextureViewport extends RenderShiftedBox {
     // its own scale and pixel-grid origin within that shared coordinate space.
     final physicalOrigin = (logicalOrigin - gridOrigin) * ratio;
     final physicalEnd = physicalOrigin + logicalExtent * ratio;
+    final rounded = physicalOrigin.roundToDouble();
     final lower = physicalOrigin.floorToDouble();
     final upper = physicalOrigin.ceilToDouble();
-    final candidates = lower == upper
-        ? <double>[lower]
-        : <double>[lower, upper];
+    final candidates = <double>[rounded, lower, upper]
+      ..sort(
+        (a, b) =>
+            (a - physicalOrigin).abs().compareTo((b - physicalOrigin).abs()),
+      );
     double? alignedOrigin;
     for (final candidate in candidates) {
       final coversViewport =
           candidate <= physicalOrigin + _coverageTolerance &&
           candidate + sourceExtent >= physicalEnd - _coverageTolerance;
-      if (coversViewport &&
-          (alignedOrigin == null ||
-              (candidate - physicalOrigin).abs() <
-                  (alignedOrigin - physicalOrigin).abs())) {
+      if (coversViewport) {
         alignedOrigin = candidate;
+        break;
       }
     }
     return alignedOrigin == null

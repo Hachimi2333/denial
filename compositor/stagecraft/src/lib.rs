@@ -1743,7 +1743,7 @@ impl SceneComposer {
                             fingerprint.write_u64(batch.content);
                         }
                         fingerprint.write_usize(Arc::as_ptr(&batch.look) as usize);
-                        fingerprint.write_u8(u8::from(batch.nearest));
+                        fingerprint.write_u8(batch.nearest_mask);
                         draw.hash_into(clips, edges, &mut fingerprint);
                         drawn.push((
                             draw.bounds(size),
@@ -1826,7 +1826,7 @@ impl SceneComposer {
                 let draw = &draws[window.draw as usize];
                 fingerprint.write_u64(window.content);
                 fingerprint.write_usize(Arc::as_ptr(&window.look) as usize);
-                fingerprint.write_u8(u8::from(window.nearest));
+                fingerprint.write_u8(window.nearest_mask);
                 draw.hash_into(clips, edges, &mut fingerprint);
                 bounds = record::pixels_union(bounds, draw.bounds(size));
             }
@@ -2651,7 +2651,7 @@ impl SceneComposer {
                 // window to its surfaces.
                 Resolved::Unreadable => return Err("native window input GLES cannot read"),
             };
-            let draw = record::merged_layer(
+            let mut draw = record::merged_layer(
                 merged.size,
                 layer.quad,
                 layer.uv,
@@ -2659,14 +2659,25 @@ impl SceneComposer {
                 layer.opacity,
             )
             .ok_or("merged layer")?;
+            let nearest_mask = draw.resolve_sampling(
+                &[],
+                false,
+                [(input.size, input.is_ycbcr()); record::DRAW_LAYERS],
+                merged.size,
+                Sampling::Linear,
+            );
             let index = staged.draws.len() as u32;
             staged.draws.push(draw);
             match batches.last_mut() {
-                Some(last) if Arc::ptr_eq(&last.image, &input) => last.count += 1,
+                Some(last)
+                    if Arc::ptr_eq(&last.image, &input) && last.nearest_mask == nearest_mask =>
+                {
+                    last.count += 1
+                }
                 _ => batches.push(Batch {
                     image: input,
                     look: Arc::clone(&self.no_look),
-                    nearest: false,
+                    nearest_mask,
                     first: index,
                     count: 1,
                     content: 0,
@@ -2795,7 +2806,7 @@ impl SceneComposer {
                         content: u64,
                         damage_tracked: bool,
                         look: &Arc<Image>,
-                        nearest: bool| {
+                        nearest_mask: u8| {
                 let index = staged.draws.len() as u32;
                 staged.draws.push(draw);
                 if let Some(Step::Draws(last)) = staged.steps.last_mut()
@@ -2804,7 +2815,7 @@ impl SceneComposer {
                     && last.content == content
                     && last.damage_tracked == damage_tracked
                     && Arc::ptr_eq(&last.look, look)
-                    && last.nearest == nearest
+                    && last.nearest_mask == nearest_mask
                     && last.first + last.count == index
                 {
                     last.count += 1;
@@ -2813,7 +2824,7 @@ impl SceneComposer {
                 staged.steps.push(Step::Draws(Batch {
                     image: Arc::clone(image),
                     look: Arc::clone(look),
-                    nearest,
+                    nearest_mask,
                     first: index,
                     count: 1,
                     content,
@@ -2878,7 +2889,7 @@ impl SceneComposer {
                                 content,
                                 false,
                                 &self.no_look,
-                                !*linear,
+                                u8::from(!*linear),
                             );
                         }
                     }
@@ -2912,6 +2923,22 @@ impl SceneComposer {
                         .with_look(client.look.is_some());
                         let layers = client.layer(&mut draw, &mut staged.draws)?;
                         let image = client.image;
+                        let layer_images = match &layers {
+                            Some(further) => [
+                                (image.size, image.is_ycbcr()),
+                                (further[0].size, further[0].is_ycbcr()),
+                                (further[1].size, further[1].is_ycbcr()),
+                                (further[2].size, further[2].is_ycbcr()),
+                            ],
+                            None => [(image.size, image.is_ycbcr()); record::DRAW_LAYERS],
+                        };
+                        let nearest_mask = draw.resolve_sampling(
+                            &staged.draws,
+                            layers.is_some(),
+                            layer_images,
+                            (width, height),
+                            local.sampling,
+                        );
                         let cover = staged.note_cover(&draw, (width, height), || {
                             draw.why_no_cover(opaque, None, (width, height))
                         });
@@ -2964,7 +2991,7 @@ impl SceneComposer {
                             content,
                             tracked,
                             &look_image,
-                            local.sampling == Sampling::Nearest,
+                            nearest_mask,
                         );
                     }
                     SceneEntry::Window {
@@ -3006,6 +3033,27 @@ impl SceneComposer {
                         };
                         let opaque = client.as_ref().is_some_and(|client| client.opaque);
                         let image = client.map(|client| (client.image, client.placement));
+                        let nearest_mask = match &image {
+                            Some((img, _)) => {
+                                let layer_images = match &layers {
+                                    Some(further) => [
+                                        (img.size, img.is_ycbcr()),
+                                        (further[0].size, further[0].is_ycbcr()),
+                                        (further[1].size, further[1].is_ycbcr()),
+                                        (further[2].size, further[2].is_ycbcr()),
+                                    ],
+                                    None => [(img.size, img.is_ycbcr()); record::DRAW_LAYERS],
+                                };
+                                draw.resolve_sampling(
+                                    &staged.draws,
+                                    layers.is_some(),
+                                    layer_images,
+                                    (width, height),
+                                    local.sampling,
+                                )
+                            }
+                            None => 0,
+                        };
                         // A frame without a surface samples nothing; the
                         // previous image or the placeholder keeps the
                         // descriptor valid.
@@ -3016,7 +3064,6 @@ impl SceneComposer {
                                 _ => Arc::clone(&self.placeholder),
                             },
                         };
-                        let nearest = local.sampling == Sampling::Nearest;
                         let behind = match backdrop {
                             Some(material) => {
                                 if !copyable {
@@ -3106,7 +3153,7 @@ impl SceneComposer {
                                 content,
                                 tracked,
                                 &look_image,
-                                nearest,
+                                nearest_mask,
                             );
                             continue;
                         };
@@ -3133,7 +3180,7 @@ impl SceneComposer {
                                 draw: index,
                                 image: bound,
                                 look: look_image,
-                                nearest,
+                                nearest_mask,
                                 content,
                                 layers,
                             }),
@@ -3398,7 +3445,7 @@ fn cull(staged: &mut Staged, size: (u32, u32)) {
                         kept.push(Step::Draws(Batch {
                             image: Arc::clone(&batch.image),
                             look: Arc::clone(&batch.look),
-                            nearest: batch.nearest,
+                            nearest_mask: batch.nearest_mask,
                             first,
                             count,
                             content: batch.content,

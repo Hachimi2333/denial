@@ -305,8 +305,8 @@ impl FlutterGlHandler {
                 texture_id: plan.texture_id as u64,
                 width: plan.width,
                 height: plan.height,
-                source_width: plan.canvas.width * plan.scale,
-                source_height: plan.canvas.height * plan.scale,
+                source_width: f64::from(plan.width),
+                source_height: f64::from(plan.height),
             });
             if previous != Some(versioned.revision) && !changed.contains(&plan.texture_id) {
                 changed.push(plan.texture_id);

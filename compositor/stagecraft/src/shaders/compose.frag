@@ -66,9 +66,9 @@ void main() {
   }
 #endif
   if (flags.x == kSlice || flags.x == kTexture) {
-    // A merged window's layer (flags.z) covers nothing where it reaches
+    // A merged window's layer (flags.z bit 0) covers nothing where it reaches
     // past its buffer, as the GLES merge pass discards there.
-    const bool past = flags.z != 0u &&
+    const bool past = (flags.z & 1u) != 0u &&
                       (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))));
     const float alpha = past ? 0.0 : params.y * clip;
     // A texture beside its backing strip covers only its destination; the
@@ -78,7 +78,8 @@ void main() {
       return;
     }
     // A slice inside a material carries the material's clips and opacity.
-    frag_color = graded(textureLod(surface_texture, clamp(uv, limits.xy, limits.zw), 0.0)) * alpha;
+    const bool cubic = flags.x == kTexture && (flags.z & 16u) != 0u;
+    frag_color = graded(sampleClient(surface_texture, uv, limits, cubic)) * alpha;
     return;
   }
   float outer;

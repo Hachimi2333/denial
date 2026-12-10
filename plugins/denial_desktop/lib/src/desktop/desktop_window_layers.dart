@@ -135,10 +135,11 @@ List<Widget> buildDesktopWindowLayers({
       displayLayout,
       placement.monitorId,
     );
+    final outputScale = outputPixelGrid?.scale ?? devicePixelRatio;
     final frame = desktopPixelAlignedWindowFrame(
       frame: arrangedFrame,
       contentInsets: placement.frameMargins,
-      devicePixelRatio: outputPixelGrid?.scale ?? devicePixelRatio,
+      devicePixelRatio: outputScale,
       pixelGridOrigin: outputPixelGrid?.logicalRect.topLeft ?? Offset.zero,
       enabled: !overview && !departing && !switching && !minimizedIdle,
       alignSize: true,
@@ -148,6 +149,13 @@ List<Widget> buildDesktopWindowLayers({
           !departing &&
           !switching &&
           !minimizedIdle,
+      preferredContentDevicePixels:
+          placement.resizing || placement.layoutPreviewing
+          ? null
+          : window.preferredContentDevicePixels(
+              outputScale,
+              targetContentSize: placement.contentRect.size,
+            ),
     );
     final visible =
         departing ||

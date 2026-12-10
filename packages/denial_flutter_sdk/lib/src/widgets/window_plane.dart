@@ -197,11 +197,12 @@ class RenderWindowPlane extends RenderShiftedBox {
       final geometry = windowPlaneTextureGeometry(
         texture: texture,
         target: target,
+        clipBounds: content,
         requested: config.filterQuality,
         presentationScale: config.presentationScale,
         // RenderView-relative coordinates are logical, just like the existing
         // external texture viewport. Align only when the buffer still covers
-        // the entire fractional viewport after the correction.
+        // the visible clipped viewport after the correction.
         globalOrigin: MatrixUtils.getAsTranslation(getTransformTo(null)),
         localTargetOrigin: target.topLeft - offset,
         pixelGridOrigin: config.pixelGridOrigin,
@@ -232,6 +233,7 @@ typedef WindowPlaneTextureGeometry = ({
 WindowPlaneTextureGeometry windowPlaneTextureGeometry({
   required WindowPlaneTexture texture,
   required Rect target,
+  Rect? clipBounds,
   required FilterQuality requested,
   required double presentationScale,
   Offset? globalOrigin,
@@ -249,16 +251,98 @@ WindowPlaneTextureGeometry windowPlaneTextureGeometry({
   final ratio = presentationScale.isFinite && presentationScale > 0
       ? presentationScale
       : 1.0;
+  bool isIntegral(double value) =>
+      (value - value.roundToDouble()).abs() < 0.001;
   final integralSource =
-      (source.left - source.left.roundToDouble()).abs() < 0.001 &&
-      (source.top - source.top.roundToDouble()).abs() < 0.001;
-  final nativePixels =
+      isIntegral(source.left) &&
+      isIntegral(source.top) &&
+      isIntegral(source.width) &&
+      isIntegral(source.height);
+  // Content rounding shifts a CSD shadow surface's mapped target proportionally
+  // to destination.width/height. Allow that bounded margin when recognizing a
+  // native-scale buffer, then verify strict coverage of the clipped window.
+  final maxDriftX =
+      1.05 + 0.55 * (texture.destination.width - 1.0).clamp(0.0, 4.0);
+  final maxDriftY =
+      1.05 + 0.55 * (texture.destination.height - 1.0).clamp(0.0, 4.0);
+  final pitchMatches =
       texture.transform == 0 &&
       integralSource &&
-      source.width + 0.001 >= target.width * ratio &&
-      source.height + 0.001 >= target.height * ratio &&
-      source.width - target.width * ratio <= 1 &&
-      source.height - target.height * ratio <= 1;
+      (source.width - target.width * ratio).abs() <= maxDriftX &&
+      (source.height - target.height * ratio).abs() <= maxDriftY;
+  final visible = clipBounds == null ? target : target.intersect(clipBounds);
+  var nativePixels = false;
+  Offset alignedCorrection = Offset.zero;
+  if (pitchMatches) {
+    if (globalOrigin != null) {
+      double? alignAxis(
+        double originCoord,
+        double targetStart,
+        double targetExtent,
+        double visibleStartCoord,
+        double visibleEndCoord,
+        double sourceExtent,
+        double grid,
+      ) {
+        final start = (originCoord - grid) * ratio;
+        final visStart = visible.isEmpty
+            ? start
+            : start + (visibleStartCoord - targetStart) * ratio;
+        final visEnd = visible.isEmpty
+            ? start + targetExtent * ratio
+            : start + (visibleEndCoord - targetStart) * ratio;
+        final candidates = <double>[
+          start.roundToDouble(),
+          start.floorToDouble(),
+          start.ceilToDouble(),
+        ];
+        candidates.sort(
+          (a, b) => (a - start).abs().compareTo((b - start).abs()),
+        );
+        for (final candidate in candidates) {
+          if (candidate <= visStart + 0.01 &&
+              candidate + sourceExtent >= visEnd - 0.01) {
+            return candidate / ratio + grid - originCoord;
+          }
+        }
+        return null;
+      }
+
+      final origin = globalOrigin + localTargetOrigin;
+      final dx = alignAxis(
+        origin.dx,
+        target.left,
+        target.width,
+        visible.left,
+        visible.right,
+        source.width,
+        pixelGridOrigin.dx,
+      );
+      final dy = alignAxis(
+        origin.dy,
+        target.top,
+        target.height,
+        visible.top,
+        visible.bottom,
+        source.height,
+        pixelGridOrigin.dy,
+      );
+      if (dx != null && dy != null) {
+        nativePixels = true;
+        alignedCorrection = Offset(dx, dy);
+      }
+    } else {
+      final coversX =
+          visible.isEmpty ||
+          (0.0 <= (visible.left - target.left) * ratio + 0.01 &&
+              source.width >= (visible.right - target.left) * ratio - 0.01);
+      final coversY =
+          visible.isEmpty ||
+          (0.0 <= (visible.top - target.top) * ratio + 0.01 &&
+              source.height >= (visible.bottom - target.top) * ratio - 0.01);
+      nativePixels = coversX && coversY;
+    }
+  }
   final quality = requested == FilterQuality.none && !nativePixels
       ? FilterQuality.low
       : requested;
@@ -268,34 +352,7 @@ WindowPlaneTextureGeometry windowPlaneTextureGeometry({
   final viewport = rotated ? Size(target.height, target.width) : target.size;
   final sx = native ? 1 / ratio : viewport.width / source.width;
   final sy = native ? 1 / ratio : viewport.height / source.height;
-  Offset correction = Offset.zero;
-  if (native && globalOrigin != null) {
-    double align(
-      double origin,
-      double extent,
-      double sourceExtent,
-      double grid,
-    ) {
-      final start = (origin - grid) * ratio;
-      final end = start + extent * ratio;
-      double? nearest;
-      for (final candidate in [start.floorToDouble(), start.ceilToDouble()]) {
-        if (candidate <= start + 0.001 &&
-            candidate + sourceExtent >= end - 0.001 &&
-            (nearest == null ||
-                (candidate - start).abs() < (nearest - start).abs())) {
-          nearest = candidate;
-        }
-      }
-      return nearest == null ? 0 : nearest / ratio + grid - origin;
-    }
-
-    final origin = globalOrigin + localTargetOrigin;
-    correction = Offset(
-      align(origin.dx, target.width, source.width, pixelGridOrigin.dx),
-      align(origin.dy, target.height, source.height, pixelGridOrigin.dy),
-    );
-  }
+  final correction = native ? alignedCorrection : Offset.zero;
   final transform = Matrix4.translationValues(
     target.left + correction.dx,
     target.top + correction.dy,

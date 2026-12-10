@@ -1348,6 +1348,11 @@ impl Image {
         self.allocation.as_ref().map_or(0, Allocation::size)
     }
 
+    /// Whether this image is sampled through an immutable YCbCr conversion.
+    pub(super) fn is_ycbcr(&self) -> bool {
+        self.ycbcr.is_some()
+    }
+
     /// What the engine samples of a lent image: its handles, VkFormat and
     /// size.
     pub fn lent(&self) -> (u64, u64, u32, (u32, u32)) {
@@ -2081,7 +2086,8 @@ pub(super) struct Batch {
     pub(super) image: Arc<Image>,
     /// The look its clients are graded with; an identity stand-in when none.
     pub(super) look: Arc<Image>,
-    pub(super) nearest: bool,
+    /// Per-layer nearest-sampler bitmask: bit 0 is `image`, bits 1..=3 are `layers[0..3]`.
+    pub(super) nearest_mask: u8,
     pub(super) first: u32,
     pub(super) count: u32,
     /// What `image` holds for the frame: equal values, equal pixels.
@@ -2138,7 +2144,8 @@ pub(super) struct WindowDraw {
     /// The client image, or a stand-in when it has none.
     pub(super) image: Arc<Image>,
     pub(super) look: Arc<Image>,
-    pub(super) nearest: bool,
+    /// Per-layer nearest-sampler bitmask: bit 0 is `image`, bits 1..=3 are `layers[0..3]`.
+    pub(super) nearest_mask: u8,
     /// What `image` holds for the frame, as `Batch::content`.
     pub(super) content: u64,
     /// As `Batch::layers` (`Program::WindowGlassLayered`).
@@ -2270,7 +2277,12 @@ unsafe fn record_merges(
             );
             d.cmd_set_scissor(command, 0, &[area]);
             for batch in &merge.batches {
-                push_images(&batch.image, batch.nearest, Some(&batch.look), None);
+                push_images(
+                    &batch.image,
+                    (batch.nearest_mask & 1) != 0,
+                    Some(&batch.look),
+                    None,
+                );
                 d.cmd_draw(command, 4, batch.count, 0, batch.first);
             }
             d.cmd_end_rendering(command);
@@ -3365,9 +3377,10 @@ impl Frame {
                     )
                 };
             };
-        // Binding 3: a layered draw's further layers.
-        let push_layers = |layers: &Layers, nearest: bool| {
+        // Binding 3: a layered draw's further layers, each with its own sampler bit.
+        let push_layers = |layers: &Layers, nearest_mask: u8| {
             let infos: [vk::DescriptorImageInfo; LAYERS] = std::array::from_fn(|layer| {
+                let nearest = ((nearest_mask >> (layer + 1)) & 1) != 0;
                 vk::DescriptorImageInfo::default()
                     .sampler(gpu.samplers[usize::from(!nearest)])
                     .image_view(layers[layer].view)
@@ -3653,11 +3666,12 @@ impl Frame {
                         Step::Draws(batch) => {
                             let first = batch.first.max(from);
                             let count = batch.first + batch.count - first;
-                            let key = (batch.image.view, batch.nearest, batch.look.view);
+                            let nearest = (batch.nearest_mask & 1) != 0;
+                            let key = (batch.image.view, nearest, batch.look.view);
                             if let Some(layers) = &batch.layers {
                                 use_pipeline(compose_layered);
-                                push_images(&batch.image, batch.nearest, Some(&batch.look), None);
-                                push_layers(layers, batch.nearest);
+                                push_images(&batch.image, nearest, Some(&batch.look), None);
+                                push_layers(layers, batch.nearest_mask);
                                 bound = Some(key);
                             } else {
                                 if count == 1 {
@@ -3683,7 +3697,7 @@ impl Frame {
                                 if bound != Some(key) {
                                     push_images(
                                         &batch.image,
-                                        batch.nearest,
+                                        nearest,
                                         Some(&batch.look),
                                         None,
                                     );
@@ -3693,7 +3707,7 @@ impl Frame {
                             d.cmd_draw(command, 4, count, 0, first);
                             instances.set(instances.get() + count);
                             stamp(Some(match draws[first as usize].kind() {
-                                super::record::KIND_SLICE if batch.nearest => gpu_timing::DRAWS,
+                                super::record::KIND_SLICE if nearest => gpu_timing::DRAWS,
                                 super::record::KIND_SLICE => gpu_timing::DRAWS_PLACED,
                                 super::record::KIND_TEXTURE => gpu_timing::DRAWS_TEXTURE,
                                 _ => gpu_timing::DRAWS_WINDOW,
@@ -3760,7 +3774,7 @@ impl Frame {
                                 match &window.layers {
                                     Some(layers) => {
                                         use_pipeline(window_glass_layered);
-                                        push_layers(layers, window.nearest);
+                                        push_layers(layers, window.nearest_mask);
                                     }
                                     None if window.image.ycbcr.is_some() => {
                                         use_pipeline(gpu.pipeline_for(
@@ -3773,7 +3787,7 @@ impl Frame {
                                 }
                                 push_images(
                                     &window.image,
-                                    window.nearest,
+                                    (window.nearest_mask & 1) != 0,
                                     Some(&window.look),
                                     Some(&frost.tile),
                                 );

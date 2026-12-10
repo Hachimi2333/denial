@@ -139,6 +139,27 @@ impl NativeWindowLayer {
         }
     }
 
+    /// Whether this layer's source texels already match output physical pixels
+    /// 1:1 at `scale` (upright, integral source crop, within ~1 rounded pixel,
+    /// and excluding tiny 1px / scale-mismatched buffers like a 1x1 buffer at 2x).
+    pub(super) fn is_native_pixels(&self, scale: f64) -> bool {
+        let integral = |value: f64| (value - value.round()).abs() < 1e-3;
+        let axis_matches = |source: f64, dest: f64| {
+            let target = dest * scale;
+            source >= 2.0
+                && target > 0.0
+                && (source - target).abs() <= 1.05
+                && (source / target - 1.0).abs() <= 0.15
+        };
+        self.transform == 0
+            && integral(self.source.x)
+            && integral(self.source.y)
+            && integral(self.source.width)
+            && integral(self.source.height)
+            && axis_matches(self.source.width, self.destination.width)
+            && axis_matches(self.source.height, self.destination.height)
+    }
+
     /// Inverse of RotatedBox followed by the optional horizontal reflection,
     /// matching the existing Wayland buffer-transform contract. Crops remain
     /// in buffer coordinates even when the destination axes are swapped.
@@ -210,20 +231,7 @@ impl NativeWindowPlan {
         {
             return None;
         }
-        let width = (canvas.width * scale).ceil();
-        let height = (canvas.height * scale).ceil();
-        if width < 1.0
-            || height < 1.0
-            || width > f64::from(MAX_NATIVE_WINDOW_DIMENSION)
-            || height > f64::from(MAX_NATIVE_WINDOW_DIMENSION)
-        {
-            return None;
-        }
-        let width = width as u32;
-        let height = height as u32;
-        if u64::from(width) * u64::from(height) > MAX_NATIVE_WINDOW_PIXELS {
-            return None;
-        }
+        let is_cursor = window_id == crate::flutter_runtime::cursor_scene::WINDOW;
         let mut layers = Vec::new();
         let mut opaque_covers = Vec::<ClientRect>::new();
         let mut contributing = 0;
@@ -288,10 +296,42 @@ impl NativeWindowPlan {
             }
         }
         // Preserve the existing zero-copy route for a single contributing image.
-        if contributing < 2 && window_id != crate::flutter_runtime::cursor_scene::WINDOW {
+        if contributing < 2 && !is_cursor {
             return None;
         }
         layers.reverse();
+        let (mut width, mut height) = if is_cursor {
+            ((canvas.width * scale).ceil(), (canvas.height * scale).ceil())
+        } else {
+            (
+                (canvas.width * scale).round(),
+                (canvas.height * scale).round(),
+            )
+        };
+        if !is_cursor
+            && let Some(full_native) = layers.iter().find(|layer| {
+                (layer.destination.x - canvas.x).abs() < 1e-3
+                    && (layer.destination.y - canvas.y).abs() < 1e-3
+                    && (layer.destination.width - canvas.width).abs() < 1e-3
+                    && (layer.destination.height - canvas.height).abs() < 1e-3
+                    && layer.is_native_pixels(scale)
+            })
+        {
+            width = full_native.source.width.round();
+            height = full_native.source.height.round();
+        }
+        if width < 1.0
+            || height < 1.0
+            || width > f64::from(MAX_NATIVE_WINDOW_DIMENSION)
+            || height > f64::from(MAX_NATIVE_WINDOW_DIMENSION)
+        {
+            return None;
+        }
+        let width = width as u32;
+        let height = height as u32;
+        if u64::from(width) * u64::from(height) > MAX_NATIVE_WINDOW_PIXELS {
+            return None;
+        }
         Some(Self {
             window_id,
             texture_id: (NATIVE_WINDOW_TEXTURE_NAMESPACE | window_id) as i64,
@@ -446,6 +486,82 @@ impl NativeWindowPlan {
         layer: &NativeWindowLayer,
         buffer_size: [u32; 2],
     ) -> Option<[ClientVertex; 4]> {
+        if buffer_size.contains(&0) {
+            return None;
+        }
+        let is_cursor = self.window_id == crate::flutter_runtime::cursor_scene::WINDOW;
+        if !is_cursor && layer.is_native_pixels(self.scale) {
+            let snap_axis = |dest_start: f64,
+                             dest_end: f64,
+                             canvas_start: f64,
+                             canvas_end: f64,
+                             src_extent: f64,
+                             plan_extent: f64|
+             -> f64 {
+                let mut p0 = ((dest_start - canvas_start) * self.scale).round();
+                if dest_end >= canvas_end - 1e-3
+                    && p0 + src_extent < plan_extent
+                    && p0 + src_extent >= plan_extent - 1.05
+                {
+                    let shifted = plan_extent - src_extent;
+                    if dest_start <= canvas_start + 1e-3 && shifted <= 0.0 {
+                        p0 = shifted;
+                    }
+                }
+                p0
+            };
+            let sw = layer.source.width.round();
+            let sh = layer.source.height.round();
+            let x0 = snap_axis(
+                layer.destination.x,
+                layer.destination.right(),
+                self.canvas.x,
+                self.canvas.right(),
+                sw,
+                f64::from(self.width),
+            );
+            let y0 = snap_axis(
+                layer.destination.y,
+                layer.destination.bottom(),
+                self.canvas.y,
+                self.canvas.bottom(),
+                sh,
+                f64::from(self.height),
+            );
+            let vx0 = x0.max(0.0);
+            let vy0 = y0.max(0.0);
+            let vx1 = (x0 + sw).min(f64::from(self.width));
+            let vy1 = (y0 + sh).min(f64::from(self.height));
+            if !(vx1 > vx0 && vy1 > vy0) {
+                return None;
+            }
+            let bw = f64::from(buffer_size[0]);
+            let bh = f64::from(buffer_size[1]);
+            let sx = layer.source.x.round();
+            let sy = layer.source.y.round();
+            let u0 = ((sx + (vx0 - x0)) / bw) as f32;
+            let u1 = ((sx + (vx1 - x0)) / bw) as f32;
+            let v0 = ((sy + (vy0 - y0)) / bh) as f32;
+            let v1 = ((sy + (vy1 - y0)) / bh) as f32;
+            return Some([
+                ClientVertex {
+                    position: [vx0 as f32, vy0 as f32],
+                    uv: [u0, v0],
+                },
+                ClientVertex {
+                    position: [vx1 as f32, vy0 as f32],
+                    uv: [u1, v0],
+                },
+                ClientVertex {
+                    position: [vx0 as f32, vy1 as f32],
+                    uv: [u0, v1],
+                },
+                ClientVertex {
+                    position: [vx1 as f32, vy1 as f32],
+                    uv: [u1, v1],
+                },
+            ]);
+        }
         let visible = layer.destination.intersection(self.canvas)?;
         let points = [
             [visible.x, visible.y],
@@ -453,14 +569,22 @@ impl NativeWindowPlan {
             [visible.x, visible.bottom()],
             [visible.right(), visible.bottom()],
         ];
+        let (scale_x, scale_y) = if is_cursor {
+            (self.scale, self.scale)
+        } else {
+            (
+                f64::from(self.width) / self.canvas.width,
+                f64::from(self.height) / self.canvas.height,
+            )
+        };
         let mut vertices = [ClientVertex {
             position: [0.0; 2],
             uv: [0.0; 2],
         }; 4];
         for (vertex, point) in vertices.iter_mut().zip(points) {
             vertex.position = [
-                ((point[0] - self.canvas.x) * self.scale) as f32,
-                ((point[1] - self.canvas.y) * self.scale) as f32,
+                ((point[0] - self.canvas.x) * scale_x) as f32,
+                ((point[1] - self.canvas.y) * scale_y) as f32,
             ];
             vertex.uv = layer.uv_at(point, buffer_size)?;
         }

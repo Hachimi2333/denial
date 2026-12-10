@@ -47,6 +47,7 @@ Rect desktopPixelAlignedWindowFrame({
   Offset pixelGridOrigin = Offset.zero,
   bool alignSize = false,
   bool snapFarEdges = false,
+  Size? preferredContentDevicePixels,
 }) {
   if (!enabled ||
       frame.isEmpty ||
@@ -76,8 +77,15 @@ Rect desktopPixelAlignedWindowFrame({
     );
   }
 
-  double alignExtent(double value) =>
-      (value * devicePixelRatio).roundToDouble() / devicePixelRatio;
+  double alignExtent(double value, double? preferredDevicePixels) {
+    if (preferredDevicePixels != null &&
+        preferredDevicePixels.isFinite &&
+        preferredDevicePixels >= 1.0 &&
+        (preferredDevicePixels - value * devicePixelRatio).abs() <= 1.05) {
+      return preferredDevicePixels / devicePixelRatio;
+    }
+    return (value * devicePixelRatio).roundToDouble() / devicePixelRatio;
+  }
 
   final alignedContentRect = snapFarEdges
       ? Rect.fromLTRB(
@@ -89,8 +97,8 @@ Rect desktopPixelAlignedWindowFrame({
       : Rect.fromLTWH(
           alignedLeft,
           alignedTop,
-          alignExtent(contentRect.width),
-          alignExtent(contentRect.height),
+          alignExtent(contentRect.width, preferredContentDevicePixels?.width),
+          alignExtent(contentRect.height, preferredContentDevicePixels?.height),
         );
   if (alignedContentRect.isEmpty) {
     return frame;

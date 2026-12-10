@@ -96,6 +96,48 @@ vec4 stripColor() {
   return graded(textureLod(surface_texture, WIN_STRIP_TEXEL, 0.0));
 }
 
+// Premultiplied client sample within `limits`. Uses a single tap when `!cubic`,
+// and a 9-tap hardware-bilinear Catmull-Rom (B=0, C=0.5) filter when `cubic`
+// (requires a linear sampler so the center tap blends texels 1 and 2).
+vec4 sampleClient(sampler2D image, vec2 uv, vec4 limits, bool cubic) {
+  const vec2 clamped = clamp(uv, limits.xy, limits.zw);
+  if (!cubic) {
+    return textureLod(image, clamped, 0.0);
+  }
+  const vec2 tex_size = vec2(textureSize(image, 0));
+  const vec2 inv_tex = 1.0 / tex_size;
+  const vec2 tc = clamped * tex_size - 0.5;
+  const vec2 base = floor(tc);
+  const vec2 f = tc - base;
+  const vec2 f2 = f * f;
+  const vec2 f3 = f2 * f;
+
+  const vec2 w0 = -0.5 * f + f2 - 0.5 * f3;
+  const vec2 w1 = 1.0 - 2.5 * f2 + 1.5 * f3;
+  const vec2 w2 = 0.5 * f + 2.0 * f2 - 1.5 * f3;
+  const vec2 w3 = -0.5 * f2 + 0.5 * f3;
+  const vec2 w12 = w1 + w2;
+
+  const vec2 center = base + 0.5;
+  const vec2 u0 = clamp((center - 1.0) * inv_tex, limits.xy, limits.zw);
+  const vec2 u12 = clamp((center + w2 / w12) * inv_tex, limits.xy, limits.zw);
+  const vec2 u3 = clamp((center + 2.0) * inv_tex, limits.xy, limits.zw);
+
+  vec4 sum =
+      textureLod(image, vec2(u0.x, u0.y), 0.0) * (w0.x * w0.y) +
+      textureLod(image, vec2(u12.x, u0.y), 0.0) * (w12.x * w0.y) +
+      textureLod(image, vec2(u3.x, u0.y), 0.0) * (w3.x * w0.y) +
+      textureLod(image, vec2(u0.x, u12.y), 0.0) * (w0.x * w12.y) +
+      textureLod(image, vec2(u12.x, u12.y), 0.0) * (w12.x * w12.y) +
+      textureLod(image, vec2(u3.x, u12.y), 0.0) * (w3.x * w12.y) +
+      textureLod(image, vec2(u0.x, u3.y), 0.0) * (w0.x * w3.y) +
+      textureLod(image, vec2(u12.x, u3.y), 0.0) * (w12.x * w3.y) +
+      textureLod(image, vec2(u3.x, u3.y), 0.0) * (w3.x * w3.y);
+  sum.a = clamp(sum.a, 0.0, 1.0);
+  sum.rgb = clamp(sum.rgb, vec3(0.0), vec3(sum.a));
+  return sum;
+}
+
 bool inCoverage(vec2 uv) {
   const vec4 coverage = WIN_COVERAGE;
   return all(greaterThanEqual(uv, coverage.xy)) && all(lessThanEqual(uv, coverage.zw));
@@ -108,10 +150,10 @@ layout(set = 1, binding = 3) uniform sampler2D layer_textures[3];
 
 // One layer where it covers: its buffer within its limits, times its
 // opacity; transparent elsewhere, as a quad of its own would leave it.
-vec4 layerColor(sampler2D image, vec2 uv, vec4 limits, vec4 coverage, float opacity) {
+vec4 layerColor(sampler2D image, vec2 uv, vec4 limits, vec4 coverage, float opacity, bool cubic) {
   if (opacity > 0.0 && all(greaterThanEqual(uv, coverage.xy)) &&
       all(lessThanEqual(uv, coverage.zw))) {
-    return textureLod(image, clamp(uv, limits.xy, limits.zw), 0.0) * opacity;
+    return sampleClient(image, uv, limits, cubic) * opacity;
   }
   return vec4(0.0);
 }
@@ -120,21 +162,23 @@ vec4 layerColor(sampler2D image, vec2 uv, vec4 limits, vec4 coverage, float opac
 // them into one image would hold at this point.
 vec4 layeredClient() {
   const vec4 opacities = WIN_LAYER_OPACITY;
-  vec4 color = layerColor(surface_texture, v_uv, WIN_LIMITS, WIN_COVERAGE, opacities.x);
+  const uint flags_z = WIN_FLAGS.z;
+  vec4 color = layerColor(surface_texture, v_uv, WIN_LIMITS, WIN_COVERAGE, opacities.x,
+                          (flags_z & 16u) != 0u);
   vec4 above = layerColor(layer_textures[0], v_layer_uv[0], WIN_LAYER_LIMITS(0),
-                          WIN_LAYER_COVERAGE(0), opacities.y);
+                          WIN_LAYER_COVERAGE(0), opacities.y, (flags_z & 32u) != 0u);
   color = above + color * (1.0 - above.a);
   above = layerColor(layer_textures[1], v_layer_uv[1], WIN_LAYER_LIMITS(1),
-                     WIN_LAYER_COVERAGE(1), opacities.z);
+                     WIN_LAYER_COVERAGE(1), opacities.z, (flags_z & 64u) != 0u);
   color = above + color * (1.0 - above.a);
   above = layerColor(layer_textures[2], v_layer_uv[2], WIN_LAYER_LIMITS(2),
-                     WIN_LAYER_COVERAGE(2), opacities.w);
+                     WIN_LAYER_COVERAGE(2), opacities.w, (flags_z & 128u) != 0u);
   return above + color * (1.0 - above.a);
 }
 
 // The layers under the window's look and surface opacity.
 vec4 windowSurface(vec2 uv, float inner) {
-  if (inner > 0.0 && WIN_FLAGS.z != 0u) {
+  if (inner > 0.0 && (WIN_FLAGS.z & 1u) != 0u) {
     return graded(layeredClient()) * WIN_PARAMS.z;
   }
   return vec4(0.0);
@@ -144,9 +188,10 @@ vec4 windowSurface(vec2 uv, float inner) {
 // it, and transparent elsewhere outside the texture's coverage.
 vec4 windowSurface(vec2 uv, float inner) {
   const vec4 limits = WIN_LIMITS;
-  if (inner > 0.0 && WIN_FLAGS.z != 0u) {
+  if (inner > 0.0 && (WIN_FLAGS.z & 1u) != 0u) {
     if (inCoverage(uv)) {
-      return graded(textureLod(surface_texture, clamp(uv, limits.xy, limits.zw), 0.0)) * WIN_PARAMS.z;
+      return graded(sampleClient(surface_texture, uv, limits, (WIN_FLAGS.z & 16u) != 0u)) *
+             WIN_PARAMS.z;
     }
     if (inStrip(uv)) {
       return stripColor() * WIN_PARAMS.z;

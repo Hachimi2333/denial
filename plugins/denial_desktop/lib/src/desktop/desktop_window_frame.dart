@@ -347,6 +347,13 @@ class DesktopWindowFrame extends ConsumerWidget {
         workspaceChanging: workspaceTransition != null,
       ),
     );
+    final preferredDevicePixels =
+        placement.resizing || placement.layoutPreviewing
+        ? null
+        : window.preferredContentDevicePixels(
+            devicePixelRatio,
+            targetContentSize: placement.contentRect.size,
+          );
     final frame = desktopPixelAlignedWindowFrame(
       frame: liveFrame,
       contentInsets: placement.frameMargins,
@@ -355,6 +362,7 @@ class DesktopWindowFrame extends ConsumerWidget {
       enabled: !transformed,
       alignSize: true,
       snapFarEdges: placement.maximized && !transformed,
+      preferredContentDevicePixels: preferredDevicePixels,
     );
     DesktopWindowRenderTelemetry.recordWindowBuild(
       windowId: window.objectId,
@@ -389,10 +397,12 @@ class DesktopWindowFrame extends ConsumerWidget {
         ? theme.focusedWindowOpacity
         : theme.unfocusedWindowOpacity;
     final targetContentSize = drawnMargins.deflateRect(frame).size;
-    final resizing = desktopTextureNeedsResizeSmoothing(
-      targetSize: targetContentSize,
-      sourceSize: window.contentCoordinateRect.size,
-    );
+    final resizing =
+        placement.resizing ||
+        desktopTextureNeedsResizeSmoothing(
+          targetSize: targetContentSize,
+          sourceSize: window.contentCoordinateRect.size,
+        );
     final minimizeDelta = frame.center - placement.frame.center;
     final minimizedOffset = offscreenMinimized
         ? minimizeDelta.dx.abs() > minimizeDelta.dy.abs()
@@ -428,6 +438,7 @@ class DesktopWindowFrame extends ConsumerWidget {
       ),
       alignSizeToDevicePixels: true,
       snapFarEdgesToDevicePixels: placement.maximized && !transformed,
+      preferredContentDevicePixels: preferredDevicePixels,
       globalClipRect: outputClip,
       child: DesktopWorkspaceWindowTransition(
         placement: placement,
@@ -532,7 +543,8 @@ class DesktopWindowFrame extends ConsumerWidget {
                                 window: window,
                                 allowDirectLayers:
                                     !transformed && !resizing && !minimized,
-                                smooth: transformed || resizing,
+                                smooth: transformed,
+                                resizing: resizing,
                                 active: active && !minimized,
                                 borderRadius: corners.content,
                                 frameWidth:
@@ -816,6 +828,7 @@ class DesktopAnimatedWindowPosition extends ConsumerStatefulWidget {
     this.liveTranslationAnchor,
     this.alignSizeToDevicePixels = false,
     this.snapFarEdgesToDevicePixels = false,
+    this.preferredContentDevicePixels,
     this.globalClipRect,
     this.separateSurfaceOpacity = false,
     required this.child,
@@ -843,6 +856,7 @@ class DesktopAnimatedWindowPosition extends ConsumerStatefulWidget {
   final Offset? liveTranslationAnchor;
   final bool alignSizeToDevicePixels;
   final bool snapFarEdgesToDevicePixels;
+  final Size? preferredContentDevicePixels;
   final Rect? globalClipRect;
   final bool separateSurfaceOpacity;
   final Widget child;
@@ -969,6 +983,7 @@ class _DesktopAnimatedWindowPositionState
             !widget.offscreenMinimized,
         alignSize: widget.alignSizeToDevicePixels,
         snapFarEdges: widget.snapFarEdgesToDevicePixels,
+        preferredContentDevicePixels: widget.preferredContentDevicePixels,
       );
       if (layoutRect != null) {
         layoutRect = desktopPixelAlignedWindowFrame(
@@ -1044,6 +1059,7 @@ class _DesktopSurfaceTexture extends StatefulWidget {
     required this.window,
     required this.allowDirectLayers,
     required this.smooth,
+    this.resizing = false,
     required this.presentationScale,
     required this.pixelGridOrigin,
     required this.radius,
@@ -1055,6 +1071,7 @@ class _DesktopSurfaceTexture extends StatefulWidget {
   final DenialWindow window;
   final bool allowDirectLayers;
   final bool smooth;
+  final bool resizing;
   final double presentationScale;
   final Offset pixelGridOrigin;
 
@@ -1072,6 +1089,7 @@ class _DesktopWindowContent extends ConsumerWidget {
     required this.window,
     this.allowDirectLayers = false,
     required this.smooth,
+    this.resizing = false,
     required this.active,
     required this.borderRadius,
     this.frameWidth = 0,
@@ -1084,6 +1102,7 @@ class _DesktopWindowContent extends ConsumerWidget {
   final DenialWindow window;
   final bool allowDirectLayers;
   final bool smooth;
+  final bool resizing;
   final bool active;
   final BorderRadius borderRadius;
   final double frameWidth;
@@ -1139,6 +1158,7 @@ class _DesktopWindowContent extends ConsumerWidget {
       window: window,
       allowDirectLayers: allowDirectLayers,
       smooth: smooth,
+      resizing: resizing,
       presentationScale:
           presentationScale ?? MediaQuery.devicePixelRatioOf(context),
       pixelGridOrigin: pixelGridOrigin,
@@ -1211,7 +1231,12 @@ class _DesktopSurfaceTextureState extends State<_DesktopSurfaceTexture> {
 
   @override
   Widget build(BuildContext context) {
-    final filterQuality = _smooth ? FilterQuality.medium : FilterQuality.none;
+    final smoothing = _smooth || widget.resizing;
+    final filterQuality = _smooth
+        ? FilterQuality.medium
+        : widget.resizing
+        ? FilterQuality.low
+        : FilterQuality.none;
     final texture = singleWindowPlaneTexture(widget.window);
     if (texture != null) {
       return WindowPlane.texture(
@@ -1233,7 +1258,7 @@ class _DesktopSurfaceTextureState extends State<_DesktopSurfaceTexture> {
           widget.frameWidth.clamp(0.0, size.shortestSide / 2),
         );
         if (widget.allowDirectLayers &&
-            !_smooth &&
+            !smoothing &&
             canDrawWindowLayersDirectly(
               window: widget.window,
               layers: layers,
@@ -1262,7 +1287,13 @@ class _DesktopSurfaceTextureState extends State<_DesktopSurfaceTexture> {
               for (final layer in layers.skip(1))
                 Positioned.fromRect(
                   key: ValueKey(layer.surfaceId),
-                  rect: widget.window.mapSurfaceRect(layer, content),
+                  rect: widget.window.mapAlignedSurfaceRect(
+                    layer,
+                    content,
+                    devicePixelRatio: smoothing
+                        ? null
+                        : widget.presentationScale,
+                  ),
                   child: SurfaceLayerTexture(
                     layer: layer,
                     filterQuality: filterQuality,

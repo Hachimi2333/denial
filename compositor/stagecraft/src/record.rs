@@ -195,10 +195,10 @@ impl Draw {
         let whole = self.flags[1] == 0 && self.params[1] == 1.0;
         match self.flags[0] {
             // A strip and its image need not fill the quad between them.
-            KIND_TEXTURE if whole && self.flags[2] == 0 && self.strip[2] <= self.strip[0] => {
+            KIND_TEXTURE if whole && (self.flags[2] & 1) == 0 && self.strip[2] <= self.strip[0] => {
                 [self.covered(self.quad, size), None]
             }
-            KIND_WINDOW if whole && self.params[2] == 1.0 && self.flags[2] == 1 => {
+            KIND_WINDOW if whole && self.params[2] == 1.0 && (self.flags[2] & 1) == 1 => {
                 let Some(surface) = surface else {
                     return [None, None];
                 };
@@ -244,11 +244,11 @@ impl Draw {
             return Some("drawn with opacity");
         }
         match self.flags[0] {
-            KIND_TEXTURE if self.flags[2] != 0 => return Some("merged layer"),
+            KIND_TEXTURE if (self.flags[2] & 1) != 0 => return Some("merged layer"),
             KIND_TEXTURE if self.strip[2] > self.strip[0] => return Some("backing strip"),
             KIND_TEXTURE => {}
             KIND_WINDOW if self.params[2] != 1.0 => return Some("surface opacity"),
-            KIND_WINDOW if self.flags[2] != 1 => return Some("window without surface"),
+            KIND_WINDOW if (self.flags[2] & 1) != 1 => return Some("window without surface"),
             KIND_WINDOW if surface.is_none() => return Some("surface turned or projected"),
             KIND_WINDOW => {}
             _ => return Some("slice"),
@@ -1127,6 +1127,217 @@ impl Draw {
     pub(super) fn set_layers(&mut self, first: u32) {
         self.layers_first = first;
     }
+
+    /// Stores the per-layer Catmull-Rom bitmask (bits 0..=3 -> `flags[2]` bits 4..=7),
+    /// preserving bit 0 (`merged layer` / `has surface`).
+    pub(super) fn set_cubic_mask(&mut self, mask: u8) {
+        self.flags[2] = (self.flags[2] & 1) | (u32::from(mask & 0xf) << 4);
+    }
+
+    /// Resolves per-layer `(nearest_mask, cubic_mask)` for a client texture,
+    /// window, or merged-window layer draw, storing `cubic_mask` in `flags[2]`
+    /// and returning `nearest_mask`.
+    pub(super) fn resolve_sampling(
+        &mut self,
+        draws: &[Draw],
+        layered: bool,
+        layer_images: [((u32, u32), bool); DRAW_LAYERS],
+        target: (u32, u32),
+        requested: denial_flutter_engine::scene::Sampling,
+    ) -> u8 {
+        let mut nearest_mask = 0u8;
+        let mut cubic_mask = 0u8;
+        if layered {
+            let first = self.layers_first as usize;
+            let further = &draws[first..first + DRAW_LAYERS - 1];
+            let opacities = [
+                further[0].params[3],
+                further[0].params[2],
+                further[1].params[2],
+                further[2].params[2],
+            ];
+            let uvs = [
+                (self.uv_x, self.uv_y),
+                (further[0].uv_x, further[0].uv_y),
+                (further[1].uv_x, further[1].uv_y),
+                (further[2].uv_x, further[2].uv_y),
+            ];
+            for i in 0..DRAW_LAYERS {
+                if opacities[i] <= 0.0 {
+                    continue;
+                }
+                let (image, ycbcr) = layer_images[i];
+                let (nearest, cubic) = layer_sampling(
+                    &self.ndc,
+                    self.quad,
+                    uvs[i].0,
+                    uvs[i].1,
+                    image,
+                    target,
+                    ycbcr,
+                    requested,
+                    true,
+                );
+                if nearest {
+                    nearest_mask |= 1 << i;
+                }
+                if cubic {
+                    cubic_mask |= 1 << i;
+                }
+            }
+        } else {
+            let (image, ycbcr) = layer_images[0];
+            let (nearest, cubic) = layer_sampling(
+                &self.ndc,
+                self.quad,
+                self.uv_x,
+                self.uv_y,
+                image,
+                target,
+                ycbcr,
+                requested,
+                false,
+            );
+            nearest_mask |= u8::from(nearest);
+            cubic_mask |= u8::from(cubic);
+        }
+        self.set_cubic_mask(cubic_mask);
+        nearest_mask
+    }
+}
+
+/// Decides `(nearest, cubic)` for one sampled layer from its affine local-to-NDC
+/// and local-to-UV transforms:
+/// - YCbCr and `MipmapLinear` always keep hardware linear `(false, false)`.
+/// - Exact upright or quarter-turned 1:1 texel-center-aligned layers snap to
+///   zero-overhead single-tap nearest `(true, false)`.
+/// - Single-layer draws explicitly requesting `Sampling::Nearest` stay nearest.
+/// - Oversampled downscales in `(1.08, 2.5]` (e.g. `2x -> 1.25x / 1.5x / 1.75x / 1.1x`,
+///   `3x -> 2.25x`) or explicit `Sampling::Cubic` use 9-tap hardware-bilinear
+///   Catmull-Rom `(false, true)`.
+/// - Everything else uses single-tap hardware bilinear `(false, false)`.
+pub(super) fn layer_sampling(
+    ndc: &[[f32; 4]; 3],
+    quad: [f32; 4],
+    uv_x: [f32; 4],
+    uv_y: [f32; 4],
+    image: (u32, u32),
+    target: (u32, u32),
+    ycbcr: bool,
+    requested: denial_flutter_engine::scene::Sampling,
+    layered_window: bool,
+) -> (bool, bool) {
+    use denial_flutter_engine::scene::Sampling;
+    if ycbcr
+        || requested == Sampling::MipmapLinear
+        || image.0 == 0
+        || image.1 == 0
+        || target.0 == 0
+        || target.1 == 0
+    {
+        return (false, false);
+    }
+    let [nx, ny, nw] = *ndc;
+    if nw[0].abs() > 1e-6 || nw[1].abs() > 1e-6 || nw[2] <= 0.0 {
+        return (false, false);
+    }
+    let inv_w = 1.0 / f64::from(nw[2]);
+    let hw = 0.5 * f64::from(target.0) * inv_w;
+    let hh = 0.5 * f64::from(target.1) * inv_w;
+    // Local (lx, ly) -> framebuffer pixels (fx, fy).
+    let a = f64::from(nx[0]) * hw;
+    let b = f64::from(nx[1]) * hw;
+    let tx = f64::from(nx[2]) * hw + 0.5 * f64::from(target.0);
+    let c = f64::from(ny[0]) * hh;
+    let d = f64::from(ny[1]) * hh;
+    let ty = f64::from(ny[2]) * hh + 0.5 * f64::from(target.1);
+
+    let det = a * d - b * c;
+    if !det.is_finite() || det.abs() < 1e-9 {
+        return (false, false);
+    }
+    let inv_det = 1.0 / det;
+    let ia = d * inv_det;
+    let ib = -b * inv_det;
+    let itx = -(ia * tx + ib * ty);
+    let ic = -c * inv_det;
+    let id = a * inv_det;
+    let ity = -(ic * tx + id * ty);
+
+    let iw = f64::from(image.0);
+    let ih = f64::from(image.1);
+    let ux = f64::from(uv_x[0]) * iw;
+    let uy = f64::from(uv_x[1]) * iw;
+    let u0 = f64::from(uv_x[2]) * iw;
+    let vx = f64::from(uv_y[0]) * ih;
+    let vy = f64::from(uv_y[1]) * ih;
+    let v0 = f64::from(uv_y[2]) * ih;
+
+    let du_dfx = ux * ia + uy * ic;
+    let du_dfy = ux * ib + uy * id;
+    let tu_origin = ux * itx + uy * ity + u0;
+    let dv_dfx = vx * ia + vy * ic;
+    let dv_dfy = vx * ib + vy * id;
+    let tv_origin = vx * itx + vy * ity + v0;
+
+    if !du_dfx.is_finite()
+        || !du_dfy.is_finite()
+        || !dv_dfx.is_finite()
+        || !dv_dfy.is_finite()
+        || !tu_origin.is_finite()
+        || !tv_origin.is_finite()
+    {
+        return (false, false);
+    }
+
+    let dx = f64::from((quad[2] - quad[0]).abs());
+    let dy = f64::from((quad[3] - quad[1]).abs());
+    let fw = (a.abs() * dx + b.abs() * dy).max(1.0);
+    let fh = (c.abs() * dx + d.abs() * dy).max(1.0);
+
+    let upright_1_to_1 = (du_dfx.abs() - 1.0).abs() < 1e-3
+        && (dv_dfy.abs() - 1.0).abs() < 1e-3
+        && du_dfy.abs() < 1e-3
+        && dv_dfx.abs() < 1e-3
+        && (du_dfx.abs() - 1.0).abs() * fw < 0.05
+        && (dv_dfy.abs() - 1.0).abs() * fh < 0.05
+        && du_dfy.abs() * fh < 0.05
+        && dv_dfx.abs() * fw < 0.05;
+    let turned_1_to_1 = (du_dfy.abs() - 1.0).abs() < 1e-3
+        && (dv_dfx.abs() - 1.0).abs() < 1e-3
+        && du_dfx.abs() < 1e-3
+        && dv_dfy.abs() < 1e-3
+        && (du_dfy.abs() - 1.0).abs() * fh < 0.05
+        && (dv_dfx.abs() - 1.0).abs() * fw < 0.05
+        && du_dfx.abs() * fw < 0.05
+        && dv_dfy.abs() * fh < 0.05;
+
+    if upright_1_to_1 || turned_1_to_1 {
+        let mid_lx = 0.5 * f64::from(quad[0] + quad[2]);
+        let mid_ly = 0.5 * f64::from(quad[1] + quad[3]);
+        let px = (a * mid_lx + b * mid_ly + tx).floor() + 0.5;
+        let py = (c * mid_lx + d * mid_ly + ty).floor() + 0.5;
+        let tu = du_dfx * px + du_dfy * py + tu_origin;
+        let tv = dv_dfx * px + dv_dfy * py + tv_origin;
+        let aligned_u = ((tu - 0.5) - (tu - 0.5).round()).abs() < 0.03;
+        let aligned_v = ((tv - 0.5) - (tv - 0.5).round()).abs() < 0.03;
+        if aligned_u && aligned_v {
+            return (true, false);
+        }
+    }
+
+    if !layered_window && requested == Sampling::Nearest {
+        return (true, false);
+    }
+
+    let scale_u = du_dfx.hypot(du_dfy);
+    let scale_v = dv_dfx.hypot(dv_dfy);
+    let oversampled = (scale_u > 1.08 || scale_v > 1.08) && scale_u <= 2.5 && scale_v <= 2.5;
+    if requested == Sampling::Cubic || oversampled {
+        return (false, true);
+    }
+
+    (false, false)
 }
 
 /// Premultiplied components of a non-premultiplied 0xAARRGGBB color.
@@ -3172,5 +3383,318 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn layer_sampling_selects_nearest_cubic_and_linear_per_layer() {
+        use denial_flutter_engine::scene::Sampling;
+
+        let target = (2560, 1440);
+        // 1:1 aligned native texture at fractional output scales -> nearest, not cubic.
+        for scale in [1.1f32, 1.25, 4.0 / 3.0, 1.5, 1.75, 2.25] {
+            let (pw, ph) = (1000u32, 600u32);
+            let (lw, lh) = (pw as f32 / scale, ph as f32 / scale);
+            let (ox, oy) = (123.0 / scale, 77.0 / scale);
+            let ndc = ndc_from_target(target.0, target.1).then(&Matrix3([
+                scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 1.0,
+            ]));
+            let placement = Placement {
+                source: [0.0, 0.0, pw as f32, ph as f32],
+                destination: rect(ox, oy, ox + lw, oy + lh),
+                strict: false,
+                strip: None,
+            };
+            let draw = texture(&whole(1.0), ClipSpan::default(), &ndc, &placement, (pw, ph)).unwrap();
+            assert_eq!(
+                layer_sampling(
+                    &draw.ndc,
+                    draw.quad,
+                    draw.uv_x,
+                    draw.uv_y,
+                    (pw, ph),
+                    target,
+                    false,
+                    Sampling::Linear,
+                    false,
+                ),
+                (true, false),
+                "1:1 aligned at scale {scale}"
+            );
+            // YCbCr never enables nearest or cubic.
+            assert_eq!(
+                layer_sampling(
+                    &draw.ndc,
+                    draw.quad,
+                    draw.uv_x,
+                    draw.uv_y,
+                    (pw, ph),
+                    target,
+                    true,
+                    Sampling::Nearest,
+                    false,
+                ),
+                (false, false)
+            );
+            // MipmapLinear stays linear.
+            assert_eq!(
+                layer_sampling(
+                    &draw.ndc,
+                    draw.quad,
+                    draw.uv_x,
+                    draw.uv_y,
+                    (pw, ph),
+                    target,
+                    false,
+                    Sampling::MipmapLinear,
+                    false,
+                ),
+                (false, false)
+            );
+        }
+
+        // Oversampled 2x/3x legacy windows downscaled to fractional scales -> cubic, not nearest.
+        for (output_scale, buf_scale) in [
+            (1.1f32, 2.0f32),
+            (1.25, 2.0),
+            (4.0 / 3.0, 2.0),
+            (1.5, 2.0),
+            (1.75, 2.0),
+            (2.25, 3.0),
+        ] {
+            let (lw, lh) = (800.0f32, 500.0f32);
+            let image = ((lw * buf_scale).round() as u32, (lh * buf_scale).round() as u32);
+            let ndc = ndc_from_target(target.0, target.1).then(&Matrix3([
+                output_scale,
+                0.0,
+                0.0,
+                0.0,
+                output_scale,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+            ]));
+            let placement = Placement {
+                source: [0.0, 0.0, image.0 as f32, image.1 as f32],
+                destination: rect(0.0, 0.0, lw, lh),
+                strict: false,
+                strip: None,
+            };
+            let draw = texture(&whole(1.0), ClipSpan::default(), &ndc, &placement, image).unwrap();
+            assert_eq!(
+                layer_sampling(
+                    &draw.ndc,
+                    draw.quad,
+                    draw.uv_x,
+                    draw.uv_y,
+                    image,
+                    target,
+                    false,
+                    Sampling::Linear,
+                    false,
+                ),
+                (false, true),
+                "oversampled {buf_scale}x -> {output_scale}x"
+            );
+        }
+
+        // Subpixel shifted 1:1 or 1px mismatched extent -> smooth bilinear (false, false).
+        let ndc_125 = ndc_from_target(target.0, target.1)
+            .then(&Matrix3([1.25, 0.0, 0.0, 0.0, 1.25, 0.0, 0.0, 0.0, 1.0]));
+        let shifted = Placement {
+            source: [0.0, 0.0, 1000.0, 600.0],
+            destination: rect(10.3 / 1.25, 20.0 / 1.25, 1010.3 / 1.25, 620.0 / 1.25),
+            strict: false,
+            strip: None,
+        };
+        let draw_shifted = texture(
+            &whole(1.0),
+            ClipSpan::default(),
+            &ndc_125,
+            &shifted,
+            (1000, 600),
+        )
+        .unwrap();
+        assert_eq!(
+            layer_sampling(
+                &draw_shifted.ndc,
+                draw_shifted.quad,
+                draw_shifted.uv_x,
+                draw_shifted.uv_y,
+                (1000, 600),
+                target,
+                false,
+                Sampling::Linear,
+                false,
+            ),
+            (false, false)
+        );
+        let mismatched = Placement {
+            source: [0.0, 0.0, 1251.0, 600.0],
+            destination: rect(0.0, 0.0, 1000.0, 480.0),
+            strict: false,
+            strip: None,
+        };
+        let draw_mismatch = texture(
+            &whole(1.0),
+            ClipSpan::default(),
+            &ndc_125,
+            &mismatched,
+            (1251, 600),
+        )
+        .unwrap();
+        assert_eq!(
+            layer_sampling(
+                &draw_mismatch.ndc,
+                draw_mismatch.quad,
+                draw_mismatch.uv_x,
+                draw_mismatch.uv_y,
+                (1251, 600),
+                target,
+                false,
+                Sampling::Linear,
+                false,
+            ),
+            (false, false)
+        );
+        // Transient 6% inward resize lag on a 1:1 native window stays on 1-tap bilinear.
+        let resize_lag = Placement {
+            source: [0.0, 0.0, 1060.0, 600.0],
+            destination: rect(0.0, 0.0, 800.0, 480.0),
+            strict: false,
+            strip: None,
+        };
+        let draw_lag = texture(
+            &whole(1.0),
+            ClipSpan::default(),
+            &ndc_125,
+            &resize_lag,
+            (1060, 600),
+        )
+        .unwrap();
+        assert_eq!(
+            layer_sampling(
+                &draw_lag.ndc,
+                draw_lag.quad,
+                draw_lag.uv_x,
+                draw_lag.uv_y,
+                (1060, 600),
+                target,
+                false,
+                Sampling::Linear,
+                false,
+            ),
+            (false, false)
+        );
+
+        // Hybrid layered window (e.g. Firefox): 2x GTK3 chrome (layer 0 -> cubic)
+        // + 1.25x native WebRender subsurface (layer 1 -> nearest).
+        let plan_size = (1000u32, 750u32);
+        let placement = Placement {
+            source: [0.0, 0.0, plan_size.0 as f32, plan_size.1 as f32],
+            destination: rect(80.0, 40.0, 80.0 + 800.0, 40.0 + 600.0),
+            strict: false,
+            strip: None,
+        };
+        let mut draw = texture(
+            &whole(1.0),
+            ClipSpan::default(),
+            &ndc_125,
+            &placement,
+            plan_size,
+        )
+        .unwrap();
+        let layers = [
+            Layer {
+                quad: [0.0, 0.0, 1000.0, 750.0],
+                uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                limits: [0.0, 0.0, 1.0, 1.0],
+                opacity: 1.0,
+            },
+            Layer {
+                quad: [0.0, 100.0, 1000.0, 750.0],
+                uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                limits: [0.0, 0.0, 1.0, 1.0],
+                opacity: 1.0,
+            },
+        ];
+        let (further, kept) = layered(&mut draw, plan_size, &layers).unwrap();
+        assert_eq!(kept, [true, true, false, false]);
+        draw.set_layers(0);
+        let nearest_mask = draw.resolve_sampling(
+            &further,
+            true,
+            [
+                ((1600, 1200), false),
+                ((1000, 650), false),
+                ((1, 1), false),
+                ((1, 1), false),
+            ],
+            target,
+            Sampling::Nearest,
+        );
+        assert_eq!(nearest_mask, 0b0010, "layer 1 nearest, layer 0 linear");
+        assert_eq!(
+            (draw.flags[2] >> 4) & 0xf,
+            0b0001,
+            "layer 0 cubic, layer 1 single-tap"
+        );
+        // Cubic bits in flags[2] must not break opaque cover detection.
+        assert_eq!(
+            draw.opaque(None, target),
+            [Some([100, 50, 1100, 800]), None]
+        );
+        assert_eq!(
+            draw.why_no_cover(true, None, target),
+            Some("opaque part short of the target")
+        );
+    }
+
+    #[test]
+    fn cubic_mask_preserves_window_and_merged_layer_cover_semantics() {
+        let style = WindowStyle {
+            bounds: rect(0.0, 0.0, 100.0, 100.0),
+            content_bounds: rect(0.0, 0.0, 100.0, 100.0),
+            material_bounds: None,
+            radius: 0.0,
+            frame_color: 0xff000000,
+            direct_texture: true,
+        };
+        let placement = Placement {
+            source: [0.0, 0.0, 160.0, 160.0],
+            destination: rect(0.0, 0.0, 100.0, 100.0),
+            strict: false,
+            strip: None,
+        };
+        let ndc = ndc_from_target(100, 100);
+        let mut draw = window(
+            &whole(1.0),
+            ClipSpan::default(),
+            &ndc,
+            &style,
+            &Matrix3::IDENTITY,
+            1.0,
+            Some((&placement, (160, 160))),
+        )
+        .unwrap();
+        draw.set_cubic_mask(0b0001);
+        assert_eq!(draw.flags[2], 1 | 16);
+        let surface = window_surface(&Matrix3::IDENTITY, &placement);
+        assert_eq!(draw.opaque(surface, (100, 100)), [Some([0, 0, 100, 100]), None]);
+        assert_eq!(draw.why_no_cover(true, surface, (100, 100)), None);
+
+        // Merged layer still reports "merged layer" when cubic_mask is set.
+        let mut merged = merged_layer(
+            (100, 100),
+            [0.0, 0.0, 100.0, 100.0],
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            [0.0, 0.0, 1.0, 1.0],
+            1.0,
+        )
+        .unwrap();
+        merged.set_cubic_mask(0b0001);
+        assert_eq!(merged.flags[2], 1 | 16);
+        assert_eq!(merged.opaque(None, (100, 100)), [None, None]);
+        assert_eq!(merged.why_no_cover(true, None, (100, 100)), Some("merged layer"));
     }
 }

@@ -160,7 +160,7 @@ fn scene(rig: &Rig, bands: u32, bottom_up: bool) -> (Vec<record::Draw>, Vec<Step
             _ => batches.push(Step::Draws(Batch {
                 image: Arc::clone(image),
                 look: Arc::clone(&rig.no_look),
-                nearest: true,
+                nearest_mask: 1,
                 first: index,
                 count: 1,
                 content: 0,
@@ -485,7 +485,7 @@ fn shm_upload_draws_exactly_and_is_overwritten() {
     let steps = [Step::Draws(Batch {
         image: Arc::clone(&image),
         look: Arc::clone(&rig.no_look),
-        nearest: true,
+        nearest_mask: 1,
         first: 0,
         count: 1,
         content: 0,
@@ -1260,7 +1260,7 @@ fn window_shows_its_material_above_the_threshold() {
                 draw: index,
                 image: Arc::clone(&client),
                 look: Arc::clone(&rig.no_look),
-                nearest: true,
+                nearest_mask: 1,
                 content: 0,
                 layers: None,
             }),
@@ -1340,7 +1340,7 @@ fn window_client_is_graded_through_its_look() {
         steps.push(Step::Draws(Batch {
             image: Arc::clone(&client),
             look: Arc::clone(look.unwrap_or(&rig.no_look)),
-            nearest: true,
+            nearest_mask: 1,
             first: index,
             count: 1,
             content: 0,
@@ -1507,7 +1507,7 @@ fn native_window_layers_merge_as_the_gles_pass() {
     let batch = |image: &Arc<Image>, nearest: bool, first: u32| Batch {
         image: Arc::clone(image),
         look: Arc::clone(&rig.no_look),
-        nearest,
+        nearest_mask: u8::from(nearest),
         first,
         count: 1,
         content: 0,
@@ -1795,7 +1795,7 @@ fn native_window_layers_draw_without_a_merge() {
     let batch = |first: u32| Batch {
         image: Arc::clone(&below),
         look: Arc::clone(&rig.no_look),
-        nearest: false,
+        nearest_mask: 0,
         first,
         count: 1,
         content: 0,
@@ -1862,7 +1862,7 @@ fn native_window_layers_draw_without_a_merge() {
             draw: first + 3,
             image: Arc::clone(&below),
             look: Arc::clone(&rig.no_look),
-            nearest: false,
+            nearest_mask: 0,
             content: 0,
             layers: Some(Arc::clone(&further)),
         }),
@@ -2363,7 +2363,7 @@ fn what_an_opaque_draw_hides_is_left_out() {
         steps.push(Step::Draws(Batch {
             image: Arc::clone(&rig.slices[0].1),
             look: Arc::clone(&rig.no_look),
-            nearest: true,
+            nearest_mask: 1,
             first: 1,
             count: 1,
             content: 0,
@@ -2428,7 +2428,7 @@ fn a_draw_split_around_a_cover_draws_the_same_pixels() {
             staged.steps.push(Step::Draws(Batch {
                 image: Arc::clone(&rig.slices[index].1),
                 look: Arc::clone(&rig.no_look),
-                nearest: true,
+                nearest_mask: 1,
                 first: index as u32,
                 count: 1,
                 content: 0,
@@ -2522,7 +2522,7 @@ fn an_opaque_window_paints_every_pixel_it_covers() {
         steps.push(Step::Draws(Batch {
             image: Arc::clone(&client),
             look: Arc::clone(&rig.no_look),
-            nearest: true,
+            nearest_mask: 1,
             first: index,
             count: 1,
             content: 0,
@@ -2881,4 +2881,152 @@ fn pipeline_build_times() {
         }
     }
     println!("all pipelines: {:.1} ms", total.as_secs_f64() * 1e3);
+}
+
+/// 9-tap hardware-bilinear Catmull-Rom downscaling (`cubic_mask`) on a 2x -> 1.25x
+/// (1.6x ratio) texture matches an exact 16-tap 2D Catmull-Rom reference within
+/// quantization error and keeps constant regions and premultiplied bounds exact.
+#[test]
+#[ignore = "needs a GPU"]
+fn catmull_rom_downscale_matches_reference_on_gpu() {
+    let rig = rig(0, false);
+    // Source 1.6x larger than destination: 2x app rendered at 1.25x scale.
+    let src_w = 160u32;
+    let src_h = 160u32;
+    let dst_w = 100u32;
+    let dst_h = 100u32;
+    let texel = |x: i32, y: i32| -> [u8; 4] {
+        let x = x.clamp(0, src_w as i32 - 1) as u32;
+        let y = y.clamp(0, src_h as i32 - 1) as u32;
+        // Mix a sharp vertical step, a high-contrast thin bar, and a smooth ramp.
+        let r = if x < 80 { 20 } else { 230 };
+        let g = if (30..34).contains(&y) { 240 } else { ((x * 255) / src_w) as u8 };
+        let b = ((y * 255) / src_h) as u8;
+        [r, g, b, 255]
+    };
+    let mut rgba = Vec::with_capacity((src_w * src_h * 4) as usize);
+    for y in 0..src_h {
+        for x in 0..src_w {
+            rgba.extend_from_slice(&texel(x as i32, y as i32));
+        }
+    }
+    let frame_pixels =
+        crate::ShmTextureFrame::new_owned(src_w, src_h, 1, rgba).expect("SHM frame");
+    let image = rig.gpu.upload_image((src_w, src_h)).expect("upload image");
+    let dest = Rect {
+        left: 0.0,
+        top: 0.0,
+        right: dst_w as f32,
+        bottom: dst_h as f32,
+    };
+    let placement = record::Placement::new(dest, (src_w, src_h), None).expect("placement");
+    let ndc = record::ndc_from_target(W, H);
+    let mut draw = record::texture(
+        &record::tests::plain_local(),
+        ClipSpan::default(),
+        &ndc,
+        &placement,
+        (src_w, src_h),
+    )
+    .expect("texture draw");
+    let nearest_mask = draw.resolve_sampling(
+        &[],
+        false,
+        [((src_w, src_h), false); record::DRAW_LAYERS],
+        (W, H),
+        Sampling::Linear,
+    );
+    assert_eq!(nearest_mask, 0, "oversampled 1.6x uses linear sampler for 9-tap cubic");
+    let draws = [draw];
+    let steps = [Step::Draws(Batch {
+        image: Arc::clone(&image),
+        look: Arc::clone(&rig.no_look),
+        nearest_mask,
+        first: 0,
+        count: 1,
+        content: 0,
+        damage_tracked: false,
+        layers: None,
+    })];
+    let uploads = [Upload {
+        image: Arc::clone(&image),
+        frame: frame_pixels,
+        fresh: true,
+    }];
+    let mut frame = Frame::new(&rig.gpu).expect("frame");
+    let done = frame
+        .submit(
+            1,
+            &rig.target,
+            &draws,
+            &[],
+            &[],
+            &[],
+            &[],
+            &steps,
+            &uploads,
+            WHOLE,
+            0,
+            None,
+            None,
+            None,
+        )
+        .expect("submit");
+    if let Some(done) = done {
+        assert!(wait_fd(done.as_fd(), 5000), "submission did not complete");
+    }
+
+    let weights = |f: f64| -> [f64; 4] {
+        let f2 = f * f;
+        let f3 = f2 * f;
+        [
+            -0.5 * f + f2 - 0.5 * f3,
+            1.0 - 2.5 * f2 + 1.5 * f3,
+            0.5 * f + 2.0 * f2 - 1.5 * f3,
+            -0.5 * f2 + 0.5 * f3,
+        ]
+    };
+    let mut max_diff = 0i32;
+    let mut worst = None;
+    for y in 0..dst_h {
+        for x in 0..dst_w {
+            let u = (f64::from(x) + 0.5) / f64::from(dst_w);
+            let v = (f64::from(y) + 0.5) / f64::from(dst_h);
+            let tcx = u * f64::from(src_w) - 0.5;
+            let tcy = v * f64::from(src_h) - 0.5;
+            let bx = tcx.floor() as i32;
+            let by = tcy.floor() as i32;
+            let wx = weights(tcx - f64::from(bx));
+            let wy = weights(tcy - f64::from(by));
+            let mut acc = [0.0f64; 4];
+            for (j, &w_y) in wy.iter().enumerate() {
+                for (i, &w_x) in wx.iter().enumerate() {
+                    let s = texel(bx + i as i32 - 1, by + j as i32 - 1);
+                    let w = w_x * w_y;
+                    for c in 0..4 {
+                        acc[c] += (f64::from(s[c]) / 255.0) * w;
+                    }
+                }
+            }
+            let a = acc[3].clamp(0.0, 1.0);
+            let want = [
+                (acc[0].clamp(0.0, a) * 255.0).round() as i32,
+                (acc[1].clamp(0.0, a) * 255.0).round() as i32,
+                (acc[2].clamp(0.0, a) * 255.0).round() as i32,
+                (a * 255.0).round() as i32,
+            ];
+            let got = pixel(&rig.target_buffer, x, H - 1 - y);
+            for c in 0..4 {
+                let diff = (i32::from(got[c]) - want[c]).abs();
+                if diff > max_diff {
+                    max_diff = diff;
+                    worst = Some((x, y, got, want));
+                }
+            }
+        }
+    }
+    assert!(
+        max_diff <= 2,
+        "Catmull-Rom GPU output differed from 16-tap reference by {max_diff}: {worst:?}"
+    );
 }
