@@ -1,12 +1,11 @@
 name: denial_taskbar
-description: A Windows-style bottom taskbar for Denial, built with material_ui.
+description: Denial-native bottom taskbar with glass surfaces, window previews, drag-and-drop system tray, and quick status flyouts.
 publish_to: none
 version: 0.0.0
 environment:
   sdk: ^3.13.0
   flutter: 3.47.5
 dependencies:
-  material_ui: ^1.4.0
   denial_sdk:
     path: ../../packages/denial_sdk
   denial_flutter_sdk:

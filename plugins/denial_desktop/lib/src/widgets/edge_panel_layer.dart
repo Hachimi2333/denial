@@ -4,7 +4,8 @@ import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 import 'package:denial_desktop/src/state/reference_shell_state.dart';
 
-import 'package:flutter/gestures.dart' show DeviceGestureSettings;
+import 'package:flutter/gestures.dart'
+    show DeviceGestureSettings, PointerDeviceKind;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -379,7 +380,15 @@ class _EdgePanelGestureTarget extends ConsumerWidget {
         child: IgnorePointer(
           ignoring: edgePanelVisible,
           child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
+            // On desktop (!pill), keep the bottom-right corner transparent to
+            // mouse hover and clicks (Show Desktop, clock, status buttons)
+            // while preserving touch-only upward swipes for the OSK.
+            behavior: pill
+                ? HitTestBehavior.opaque
+                : HitTestBehavior.translucent,
+            supportedDevices: pill
+                ? null
+                : const <PointerDeviceKind>{PointerDeviceKind.touch},
             onVerticalDragStart: (_) => controller.startEdgePanelDrag(),
             onVerticalDragUpdate: (details) {
               controller.updateEdgePanelDrag(Offset(0.0, details.delta.dy));

@@ -2,42 +2,44 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:denial_flutter_sdk/input.dart';
-import 'package:denial_flutter_sdk/surfaces.dart';
-import 'package:denial_flutter_sdk/effects.dart';
-import 'package:denial_flutter_sdk/theme.dart';
 import 'package:denial_flutter_sdk/services.dart';
+import 'package:denial_flutter_sdk/surfaces.dart';
+import 'package:denial_flutter_sdk/theme.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart'
+    show Icons, ReorderableDragStartListener, ReorderableListView;
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart';
 
-import 'window_groups.dart';
-import 'taskbar_settings.dart';
-import 'neutral_color.dart';
 import 'preview_emphasis.dart';
 import 'taskbar_actions.dart';
-
-const _instanceUnderlineOffset = 4.0;
-const _instanceHighlightOffset = 3.0;
+import 'taskbar_chrome.dart';
+import 'taskbar_settings.dart';
+import 'window_groups.dart';
+import 'window_preview.dart';
 
 String _keyFor(String id) => 'app:${normalizeApplicationId(id)}';
 
+/// Start button + reorderable application tiles strip.
 class WindowButtons extends ConsumerStatefulWidget {
   const WindowButtons({
     required this.monitorId,
-    required this.centerX,
     required this.launcher,
-    this.leftAligned = false,
     super.key,
   });
+
   final int monitorId;
-  final double centerX;
   final Widget launcher;
-  final bool leftAligned;
+
   @override
   ConsumerState<WindowButtons> createState() => _WindowButtonsState();
 }
 
 class _WindowButtonsState extends ConsumerState<WindowButtons> {
+  static const double _itemExtent = 44.0;
+  static const double _launcherWidth = 40.0;
+
   late final _groups = WindowGroups<ApplicationWindow>(
     idOf: (window) => window.id,
     appOf: (window) => _groupIdentity(window.appId),
@@ -46,15 +48,11 @@ class _WindowButtonsState extends ConsumerState<WindowButtons> {
   List<LaunchableApplication> _catalog = [];
   List<PinnedApplication> _pinnedApps = [];
   List<String> _keys = [];
-  VoidCallback? _dismissVisible;
   bool _dragging = false;
-  bool _saving = false;
   String? _error;
 
   LaunchableApplication? _applicationFor(String appId) {
     final id = normalizeApplicationId(appId);
-    // Prefer exact desktop identities before executable/class aliases, which
-    // can be shared by unrelated applications.
     for (final app in _catalog) {
       if (normalizeApplicationId(app.appId) == id) return app;
     }
@@ -76,35 +74,22 @@ class _WindowButtonsState extends ConsumerState<WindowButtons> {
     return appId;
   }
 
-  void _show(VoidCallback dismiss) {
-    _dismissVisible?.call();
-    _dismissVisible = dismiss;
-  }
-
   Future<void> _savePins(
     List<PinnedApplication> Function(List<PinnedApplication>) update,
   ) async {
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
+    if (_error != null) {
+      setState(() => _error = null);
+    }
     try {
       await ref.read(taskbarPreferencesProvider.notifier).updatePins(update);
     } catch (_) {
       if (mounted) {
-        setState(
-          () => _error = Localizations.localeOf(context).languageCode == 'zh'
-              ? '无法保存任务栏更改。请重试。'
-              : 'Could not save taskbar changes. Please try again.',
-        );
+        setState(() => _error = TaskbarStrings.of(context).saveError);
       }
-    } finally {
-      if (mounted) setState(() => _saving = false);
     }
   }
 
   void _reorder(int from, int to) {
-    if (_saving) return;
     final prefs = ref.read(taskbarPreferencesProvider).value;
     setState(() => _keys = _order.reorder(from, to));
     if (prefs == null) return;
@@ -135,7 +120,6 @@ class _WindowButtonsState extends ConsumerState<WindowButtons> {
     PinnedApplication? pin,
   ) async {
     if (!ref.read(taskbarPreferencesProvider).hasValue ||
-        _saving ||
         (pin == null && app == null)) {
       return;
     }
@@ -153,9 +137,22 @@ class _WindowButtonsState extends ConsumerState<WindowButtons> {
     });
   }
 
+  void _setDragging(bool dragging) {
+    if (_dragging == dragging) return;
+    setState(() => _dragging = dragging);
+    TaskbarOverlayScope.maybeRead(context)?.setDragging(dragging);
+  }
+
+  void _endDrag() {
+    if (_dragging) _setDragging(false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final services = ShellServicesScope.of(context);
+    final coordinator = TaskbarOverlayScope.of(context);
+    final environment = TaskbarEnvironmentScope.of(context);
+    final strings = TaskbarStrings.of(context);
     _catalog = ref.watch(services.applications);
     final desktopVisible = ref.watch(services.desktopVisible);
     final prefsState = ref.watch(taskbarPreferencesProvider);
@@ -166,69 +163,84 @@ class _WindowButtonsState extends ConsumerState<WindowButtons> {
     );
     final pins = {for (final pin in prefs.pinned) _keyFor(pin.id): pin};
     _keys = _order.update(groups.keys, pins.keys);
-    final bounds = ref.watch(services.monitorBounds(widget.monitorId));
-    final error =
-        _error ??
-        (prefsState.hasError
-            ? (Localizations.localeOf(context).languageCode == 'zh'
-                  ? '无法读取任务栏配置。'
-                  : 'Could not read taskbar preferences.')
-            : null);
-    final buttons = ReorderableListView.builder(
-      scrollDirection: Axis.horizontal,
-      padding: EdgeInsets.zero,
-      itemExtent: 52,
-      itemCount: _keys.length,
-      buildDefaultDragHandles: false,
-      onReorderItem: _reorder,
-      onReorderStart: (index) {
-        _dismissVisible?.call();
-        setState(() => _dragging = true);
-      },
-      onReorderEnd: (_) => setState(() => _dragging = false),
-      proxyDecorator: (child, _, _) => ShellServicesScope(
-        services: services,
-        child: ShellTheme(
-          data: context.shellTheme,
-          child: IgnorePointer(child: ExcludeFocus(child: child)),
-        ),
+    final error = _error ?? (prefsState.hasError ? strings.readError : null);
+
+    final buttons = MediaQuery(
+      data: MediaQuery.of(context).copyWith(
+        gestureSettings: const DeviceGestureSettings(touchSlop: 14.0),
       ),
-      itemBuilder: (context, index) {
-        final key = _keys[index];
-        final windows = groups[key] ?? const <ApplicationWindow>[];
-        final pin = pins[key];
-        final app = _catalog.where((app) => _keyFor(app.id) == key).firstOrNull;
-        final appId = app?.appId ?? pin?.appId ?? windows.first.appId;
-        return ReorderableDragStartListener(
-          key: ValueKey(key),
-          index: index,
-          enabled: !_saving,
-          child: Padding(
-            padding: const EdgeInsets.only(right: 4),
-            child: _WindowButton(
-              appId: appId,
-              name: app?.name ?? pin?.name ?? windows.first.title,
-              launchId: app?.id ?? pin?.id,
-              monitorId: widget.monitorId,
-              windows: windows,
-              desktopVisible: desktopVisible,
-              pinned: pin != null,
-              dragging: _dragging,
-              canPin:
-                  prefsState.hasValue &&
-                  !_saving &&
-                  (app != null || pin != null),
-              onTogglePin: () => _togglePin(app, pin),
-              monitorBounds: bounds,
-              show: _show,
+      child: ReorderableListView.builder(
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.zero,
+        itemExtent: _itemExtent,
+        itemCount: _keys.length,
+        buildDefaultDragHandles: false,
+        onReorderItem: _reorder,
+        onReorderStart: (_) {
+          coordinator.dismissAll();
+          _setDragging(true);
+        },
+        onReorderEnd: (_) => _setDragging(false),
+        proxyDecorator: (child, _, animation) {
+          final theme = context.shellTheme;
+          return ShellServicesScope(
+            services: services,
+            child: TaskbarEnvironmentScope(
+              environment: environment,
+              child: ShellTheme(
+                data: theme,
+                child: TaskbarOverlayScope(
+                  coordinator: coordinator,
+                  child: IgnorePointer(
+                    child: ExcludeFocus(
+                      child: AnimatedBuilder(
+                        animation: animation,
+                        builder: (context, builtChild) {
+                          final t = Curves.easeOut.transform(animation.value);
+                          return Transform.scale(
+                            scale: 1.0 + 0.05 * t,
+                            child: builtChild,
+                          );
+                        },
+                        child: child,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+        itemBuilder: (context, index) {
+          final key = _keys[index];
+          final windows = groups[key] ?? const <ApplicationWindow>[];
+          final pin = pins[key];
+          final app = _catalog
+              .where((app) => _keyFor(app.id) == key)
+              .firstOrNull;
+          final appId = app?.appId ?? pin?.appId ?? windows.first.appId;
+          return _PrimaryAppDragStartListener(
+            key: ValueKey(key),
+            index: index,
+            child: Center(
+              child: _WindowButton(
+                appId: appId,
+                name: app?.name ?? pin?.name ?? windows.first.title,
+                launchId: app?.id ?? pin?.id,
+                monitorId: widget.monitorId,
+                windows: windows,
+                desktopVisible: desktopVisible,
+                pinned: pin != null,
+                dragging: _dragging,
+                canPin: prefsState.hasValue && (app != null || pin != null),
+                onTogglePin: () => _togglePin(app, pin),
+              ),
+            ),
+          );
+        },
+      ),
     );
-    // Keep both regions mounted. Switching a ShellInputRegion between
-    // childBounds and fullScene changes its render wrapper and disposes the
-    // reorder list during an active drag, losing the gesture and proxy.
+
     return Listener(
       onPointerUp: (_) => _endDrag(),
       onPointerCancel: (_) => _endDrag(),
@@ -236,64 +248,67 @@ class _WindowButtonsState extends ConsumerState<WindowButtons> {
         debugLabel: 'Taskbar application reorder capture',
         active: _dragging,
         pointerPolicy: ShellPointerPolicy.fullScene,
-        child: ShellInputRegion(
-          debugLabel: 'Taskbar application buttons',
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              const launcherWidth = 48.0;
-              final errorWidth = error == null ? 0.0 : 24.0;
-              final appWidth = _keys.length * 52.0;
-              final contentWidth =
-                  launcherWidth +
-                  errorWidth +
-                  (_keys.isEmpty ? 0 : 8 + appWidth);
-              final width = math.min(contentWidth, constraints.maxWidth);
-              final left = widget.leftAligned
-                  ? 0.0
-                  : (widget.centerX - width / 2).clamp(
-                      0.0,
-                      constraints.maxWidth - width,
-                    );
-              return Padding(
-                padding: EdgeInsets.only(left: left),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: SizedBox(
-                    width: width,
-                    child: Row(
-                      children: [
-                        SizedBox(width: launcherWidth, child: widget.launcher),
-                        if (error != null)
-                          Icon(
-                            Icons.error_outline,
-                            semanticLabel: error,
-                            color: Theme.of(context).colorScheme.error,
-                            size: 24,
-                          ),
-                        if (_keys.isNotEmpty) ...[
-                          const SizedBox(width: 8),
-                          Expanded(child: buttons),
-                        ],
-                      ],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final errorWidth = error == null ? 0.0 : 26.0;
+            final appWidth = _keys.length * _itemExtent;
+            final contentWidth =
+                _launcherWidth +
+                errorWidth +
+                (_keys.isEmpty ? 0 : 4 + appWidth);
+            final width = math.min(contentWidth, constraints.maxWidth);
+            return SizedBox(
+              width: width,
+              height: constraints.maxHeight,
+              child: Row(
+                children: [
+                  SizedBox(width: _launcherWidth, child: widget.launcher),
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: TaskbarTooltip(
+                        message: error,
+                        monitorId: widget.monitorId,
+                        child: Icon(
+                          Icons.error_outline_rounded,
+                          semanticLabel: error,
+                          color: context.shellColors.performanceBad,
+                          size: 18,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              );
-            },
-          ),
+                  if (_keys.isNotEmpty) ...[
+                    const SizedBox(width: 4),
+                    Expanded(child: buttons),
+                  ],
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
   }
+}
 
-  // Flutter does not call onReorderEnd when an in-flight drag is cancelled,
-  // for example because a window closes and changes the list length.
-  void _endDrag() {
-    if (_dragging) setState(() => _dragging = false);
+/// Restricts drag-reordering to the primary mouse button with a 14px desktop
+/// drag threshold (supplied via MediaQuery) so normal clicks never misfire.
+class _PrimaryAppDragStartListener extends ReorderableDragStartListener {
+  const _PrimaryAppDragStartListener({
+    required super.child,
+    required super.index,
+    super.key,
+  });
+
+  @override
+  MultiDragGestureRecognizer createRecognizer() {
+    return ImmediateMultiDragGestureRecognizer(
+      allowedButtonsFilter: (buttons) => buttons == kPrimaryMouseButton,
+    );
   }
 }
 
-class _WindowButton extends StatefulWidget {
+class _WindowButton extends ConsumerStatefulWidget {
   const _WindowButton({
     required this.appId,
     required this.name,
@@ -305,9 +320,8 @@ class _WindowButton extends StatefulWidget {
     required this.dragging,
     required this.canPin,
     required this.onTogglePin,
-    required this.monitorBounds,
-    required this.show,
   });
+
   final String appId;
   final String name;
   final String? launchId;
@@ -318,51 +332,89 @@ class _WindowButton extends StatefulWidget {
   final bool dragging;
   final bool canPin;
   final Future<void> Function() onTogglePin;
-  final Rect? monitorBounds;
-  final void Function(VoidCallback) show;
+
   @override
-  State<_WindowButton> createState() => _WindowButtonState();
+  ConsumerState<_WindowButton> createState() => _WindowButtonState();
 }
 
-class _WindowButtonState extends State<_WindowButton>
-    with SingleTickerProviderStateMixin {
+class _WindowButtonState extends ConsumerState<_WindowButton>
+    with TickerProviderStateMixin {
   final _portal = OverlayPortalController();
-  final _focus = FocusNode(debugLabel: 'Taskbar application');
-  late final AnimationController _animation;
+  final _menuFocus = FocusNode(debugLabel: 'Taskbar application menu');
+  final _dismissController = TaskbarOutsideDismissController();
+  final _overlayOwner = Object();
+
+  late final AnimationController _overlayAnim =
+      AnimationController(
+        vsync: this,
+        duration: Motion.desktopPanelFadeOpen,
+        reverseDuration: Motion.desktopPanelFadeClose,
+      )..addStatusListener((status) {
+        if (status == AnimationStatus.dismissed &&
+            mounted &&
+            !_previewShowing &&
+            !_menuShowing) {
+          if (_portal.isShowing) _portal.hide();
+          setState(() {});
+        }
+      });
+
+  late final AnimationController _attentionPulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  );
+
   late final _emphasis = PreviewEmphasis(
     request: (id) {
       if (!mounted ||
           widget.dragging ||
-          _menu ||
-          !_portal.isShowing ||
+          _menuShowing ||
+          !_previewShowing ||
           !widget.windows.any((window) => window.id == id)) {
         return () {};
       }
-      return ShellServicesScope.of(context)
-          .emphasizeWindow(id, monitorId: widget.monitorId);
+      return ShellServicesScope.of(
+        context,
+      ).emphasizeWindow(id, monitorId: widget.monitorId);
     },
   );
+
+  Timer? _hoverTimer;
+  TaskbarOverlayCoordinator? _coordinator;
+  bool _hovered = false;
+  bool _pressed = false;
+  bool _previewShowing = false;
+  bool _menuShowing = false;
+  bool _launching = false;
+  String? _launchError;
+
+  bool get _hasAttention =>
+      widget.windows.any((window) => window.wantsAttention && !window.active);
 
   @override
   void initState() {
     super.initState();
-    _animation =
-        AnimationController(
-          vsync: this,
-          duration: const Duration(milliseconds: 180),
-          reverseDuration: const Duration(milliseconds: 120),
-        )..addStatusListener((status) {
-          if (status == AnimationStatus.dismissed && mounted && !_menu) {
-            _portal.hide();
-          }
-        });
+    _syncAttentionPulse();
+  }
+
+  void _syncAttentionPulse() {
+    if (_hasAttention) {
+      if (!_attentionPulse.isAnimating) {
+        _attentionPulse.repeat(reverse: true);
+      }
+    } else if (_attentionPulse.isAnimating) {
+      _attentionPulse.stop();
+      _attentionPulse.value = 0;
+    }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!ShellSurfacePresentation.visibleOf(context)) {
-      _timer?.cancel();
+    _coordinator = TaskbarOverlayScope.maybeRead(context);
+    if (!ShellSurfacePresentation.visibleOf(context) &&
+        (_previewShowing || _menuShowing || _portal.isShowing)) {
+      _hoverTimer?.cancel();
       _emphasis.clear();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !ShellSurfacePresentation.visibleOf(context)) {
@@ -372,337 +424,445 @@ class _WindowButtonState extends State<_WindowButton>
     }
   }
 
-  Timer? _timer;
-  bool _menu = false;
-  bool _launching = false;
-  String? _launchError;
-
-  bool get _reduceMotion => MediaQuery.disableAnimationsOf(context);
-
-  void _openPreviews() {
-    if (!mounted ||
-        widget.dragging ||
-        widget.windows.isEmpty ||
-        _menu ||
-        !ShellSurfacePresentation.visibleOf(context)) {
-      return;
-    }
-    if (!_portal.isShowing) {
-      widget.show(_hideImmediately);
-      _portal.show();
-    }
-    if (_reduceMotion) {
-      _animation.value = 1;
-    } else {
-      _animation.forward();
-    }
-  }
-
-  void _enter() {
-    _timer?.cancel();
-    if (widget.dragging || _menu || widget.windows.isEmpty) return;
-    if (_portal.isShowing) {
-      _openPreviews();
-      return;
-    }
-    _timer = Timer(const Duration(milliseconds: 200), _openPreviews);
-  }
-
-  void _leave() {
-    _timer?.cancel();
-    if (!_menu) _timer = Timer(const Duration(milliseconds: 180), _hide);
-  }
-
-  void _hide() {
-    _emphasis.clear();
-    _timer?.cancel();
-    if (!mounted) return;
-    if (_menu || _reduceMotion) {
-      _hideImmediately();
-    } else {
-      _animation.reverse();
-    }
-  }
-
-  void _hideImmediately() {
-    _emphasis.clear();
-    _timer?.cancel();
-    if (!mounted) return;
-    _portal.hide();
-    _animation.value = 0;
-    _menu = false;
-  }
-
-  void _openMenu() {
-    if (widget.dragging || !ShellSurfacePresentation.visibleOf(context)) return;
-    _emphasis.clear();
-    widget.show(_hideImmediately);
-    _timer?.cancel();
-    _animation.value = 0;
-    setState(() => _menu = true);
-    _portal.show();
-  }
-
-  void _closeMenu() {
-    _hideImmediately();
-    if (_focus.context != null) _focus.requestFocus();
-  }
-
-  Future<void> _activate() async {
-    if (widget.dragging || _launching) return;
-    final services = ShellServicesScope.of(context);
-    if (widget.windows.isEmpty) {
-      final id = widget.launchId;
-      if (id == null) return;
-      _hideImmediately();
-      setState(() {
-        _launching = true;
-        _launchError = null;
-      });
-      var started = false;
-      try {
-        started = await services.launchApplication(
-          id,
-          monitorId: widget.monitorId,
-        );
-      } catch (_) {
-        /* Report through the menu. */
-      }
-      if (!mounted) return;
-      setState(() {
-        _launching = false;
-        if (!started) {
-          _launchError = Localizations.localeOf(context).languageCode == 'zh'
-              ? '无法打开此应用。'
-              : 'Could not open this application.';
-        }
-      });
-      if (!started) _openMenu();
-    } else if (widget.windows.length == 1 ||
-        widget.windows.every((window) => window.tiled)) {
-      _hideImmediately();
-      _activateWindows(widget.windows);
-    } else {
-      _menu = false;
-      _openPreviews();
-    }
-  }
-
-  void _activateWindows(List<ApplicationWindow> windows) {
-    final services = ShellServicesScope.of(context);
-    if (shouldMinimizeTaskbarWindow(
-      tiled: windows.every((window) => window.tiled),
-      minimized: windows.every((window) => window.minimized),
-      desktopVisible: widget.desktopVisible,
-    )) {
-      for (final window in windows) {
-        if (!window.minimized) services.minimizeWindow(window.id);
-      }
-    } else {
-      for (final window in windows) {
-        services.activateWindow(window.id);
-      }
-    }
-  }
-
   @override
   void didUpdateWidget(covariant _WindowButton oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _syncAttentionPulse();
+    if (widget.dragging && _pressed) {
+      _pressed = false;
+    }
     if (_emphasis.windowId != null &&
         !widget.windows.any((window) => window.id == _emphasis.windowId)) {
       _emphasis.clear();
     }
-    if (widget.dragging || (!_menu && widget.windows.isEmpty)) {
-      // OverlayPortal must not mutate the overlay during its parent's build.
+    if (widget.dragging || (!_menuShowing && widget.windows.isEmpty)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted &&
-            (widget.dragging || (!_menu && widget.windows.isEmpty))) {
+            (widget.dragging || (!_menuShowing && widget.windows.isEmpty))) {
           _hideImmediately();
         }
       });
     }
   }
 
+  void _openPreviews() {
+    if (!mounted ||
+        widget.dragging ||
+        widget.windows.isEmpty ||
+        _menuShowing ||
+        !ShellSurfacePresentation.visibleOf(context)) {
+      return;
+    }
+    _coordinator?.claim(
+      _overlayOwner,
+      _hideImmediately,
+      isPreview: true,
+    );
+    _overlayAnim
+      ..duration = taskbarReadScaledDuration(
+        context,
+        ref,
+        Motion.desktopPanelFadeOpen,
+      )
+      ..reverseDuration = taskbarReadScaledDuration(
+        context,
+        ref,
+        Motion.desktopPanelFadeClose,
+      );
+    setState(() {
+      _previewShowing = true;
+      _menuShowing = false;
+    });
+    if (!_portal.isShowing) _portal.show();
+    if (_overlayAnim.duration == Duration.zero) {
+      _overlayAnim.value = 1;
+    } else {
+      _overlayAnim.forward(from: _overlayAnim.value);
+    }
+  }
+
+  void _enterButton() {
+    setState(() => _hovered = true);
+    _hoverTimer?.cancel();
+    if (widget.dragging || _menuShowing || widget.windows.isEmpty) return;
+    if (_previewShowing) {
+      _openPreviews();
+      return;
+    }
+    if (_coordinator != null && _coordinator!.canInstantSwitchPreview) {
+      _openPreviews();
+      return;
+    }
+    _hoverTimer = Timer(const Duration(milliseconds: 180), _openPreviews);
+  }
+
+  void _leaveButton() {
+    setState(() {
+      _hovered = false;
+      _pressed = false;
+    });
+    _scheduleHidePreview();
+  }
+
+  void _enterPreview() {
+    _hoverTimer?.cancel();
+  }
+
+  void _leavePreview() {
+    _scheduleHidePreview();
+  }
+
+  void _scheduleHidePreview() {
+    _hoverTimer?.cancel();
+    if (!_menuShowing && _previewShowing) {
+      _hoverTimer = Timer(const Duration(milliseconds: 160), _hideAnimated);
+    }
+  }
+
+  void _hideAnimated() {
+    _emphasis.clear();
+    _hoverTimer?.cancel();
+    _dismissController.clear();
+    if (_menuFocus.hasFocus) {
+      _menuFocus.unfocus();
+    }
+    if (!mounted) return;
+    final wasPreview = _previewShowing;
+    _previewShowing = false;
+    _menuShowing = false;
+    _coordinator?.release(_overlayOwner, wasPreview: wasPreview);
+    _overlayAnim.reverseDuration = taskbarReadScaledDuration(
+      context,
+      ref,
+      Motion.desktopPanelFadeClose,
+    );
+    if (_overlayAnim.reverseDuration == Duration.zero) {
+      _overlayAnim.value = 0;
+      if (_portal.isShowing) _portal.hide();
+      setState(() {});
+    } else {
+      setState(() {});
+      _overlayAnim.reverse();
+    }
+  }
+
+  void _hideImmediately() {
+    _emphasis.clear();
+    _hoverTimer?.cancel();
+    _dismissController.clear();
+    if (_menuFocus.hasFocus) {
+      _menuFocus.unfocus();
+    }
+    final wasPreview = _previewShowing;
+    _previewShowing = false;
+    _menuShowing = false;
+    _coordinator?.release(_overlayOwner, wasPreview: wasPreview);
+    if (!mounted) return;
+    _overlayAnim.value = 0;
+    if (_portal.isShowing) _portal.hide();
+    setState(() {});
+  }
+
+  void _openMenu() {
+    if (widget.dragging || !ShellSurfacePresentation.visibleOf(context)) return;
+    _emphasis.clear();
+    _hoverTimer?.cancel();
+    _coordinator?.claim(_overlayOwner, _closeMenu);
+    _overlayAnim
+      ..duration = taskbarReadScaledDuration(
+        context,
+        ref,
+        Motion.desktopPanelFadeOpen,
+      )
+      ..reverseDuration = taskbarReadScaledDuration(
+        context,
+        ref,
+        Motion.desktopPanelFadeClose,
+      );
+    setState(() {
+      _menuShowing = true;
+      _previewShowing = false;
+    });
+    if (!_portal.isShowing) _portal.show();
+    if (_overlayAnim.duration == Duration.zero) {
+      _overlayAnim.value = 1;
+    } else {
+      _overlayAnim.forward(from: 0);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _menuShowing) _menuFocus.requestFocus();
+    });
+  }
+
+  void _closeMenu() {
+    if (!_menuShowing && !_portal.isShowing) return;
+    _hideAnimated();
+  }
+
+  Future<void> _launchNewInstance() async {
+    final id = widget.launchId;
+    if (id == null || _launching) return;
+    final services = ShellServicesScope.of(context);
+    setState(() {
+      _launching = true;
+      _launchError = null;
+    });
+    var started = false;
+    try {
+      started = await services.launchApplication(
+        id,
+        monitorId: widget.monitorId,
+      );
+    } catch (_) {
+      /* Reported in menu. */
+    }
+    if (!mounted) return;
+    setState(() {
+      _launching = false;
+      if (!started) {
+        _launchError = TaskbarStrings.of(context).launchFailed;
+      }
+    });
+    if (!started) _openMenu();
+  }
+
+  Future<void> _activate() async {
+    if (widget.dragging || _launching) return;
+    if (widget.windows.isEmpty) {
+      _hideImmediately();
+      await _launchNewInstance();
+      return;
+    }
+    if (widget.windows.length == 1) {
+      _hideImmediately();
+      _activateSingleWindow(widget.windows.single);
+      return;
+    }
+    if (_previewShowing) {
+      _hideAnimated();
+    } else {
+      _openPreviews();
+    }
+  }
+
+  void _activateSingleWindow(ApplicationWindow window) {
+    final services = ShellServicesScope.of(context);
+    final minimize = shouldMinimizeTaskbarWindow(
+      active: window.active,
+      tiled: window.tiled,
+      minimized: window.minimized,
+      desktopVisible: widget.desktopVisible,
+    );
+    if (minimize) {
+      if (!window.minimized) services.minimizeWindow(window.id);
+    } else {
+      services.activateWindow(window.id);
+    }
+  }
+
   @override
   void dispose() {
+    _coordinator?.release(_overlayOwner, wasPreview: _previewShowing);
+    _dismissController.clear();
     _emphasis.dispose();
-    _timer?.cancel();
-    _animation.dispose();
-    _focus.dispose();
+    _hoverTimer?.cancel();
+    _overlayAnim.dispose();
+    _attentionPulse.dispose();
+    _menuFocus.dispose();
     super.dispose();
   }
+
+  ({Rect anchor, Rect output}) _geometry(
+    BuildContext context,
+    OverlayChildLayoutInfo layout,
+  ) => (
+    anchor: taskbarAnchorRectInOverlay(layout),
+    output: taskbarOverlayOutputRect(context, layout),
+  );
 
   @override
   Widget build(BuildContext context) {
     final services = ShellServicesScope.of(context);
-    final colors = Theme.of(context).colorScheme;
+    final theme = context.shellTheme;
+    final colors = theme.colors;
+    final palette = TaskbarPalette.of(theme);
     final active = widget.windows.any((window) => window.active);
-    final instanceLayers = math.min(2, widget.windows.length);
-    return OverlayPortal.overlayChildLayoutBuilder(
+    final runningCount = widget.windows.length;
+    final attention = _hasAttention;
+    final duration = taskbarScaledDuration(context, ref, Motion.pill);
+    final tileRadius = theme.borderRadius(8);
+
+    Widget button = OverlayPortal.overlayChildLayoutBuilder(
       controller: _portal,
-      overlayChildBuilder: (context, layout) =>
-          _menu ? _buildMenu(context, layout) : _buildPreviews(context, layout),
+      overlayChildBuilder: (context, layout) => _menuShowing
+          ? _buildMenu(context, layout)
+          : _buildPreviews(context, layout),
       child: MouseRegion(
-        onEnter: (_) => _enter(),
-        onExit: (_) => _leave(),
-        child: CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.contextMenu): _openMenu,
-            const SingleActivator(LogicalKeyboardKey.f10, shift: true):
-                _openMenu,
-            const SingleActivator(LogicalKeyboardKey.escape): _hide,
+        cursor: services.linkCursor,
+        onEnter: (_) => _enterButton(),
+        onExit: (_) => _leaveButton(),
+        child: Listener(
+          onPointerDown: (event) {
+            if (_menuShowing || _previewShowing) {
+              _dismissController.noteInsidePointerDown(event);
+            }
+            if (event.buttons == kPrimaryMouseButton) {
+              setState(() => _pressed = true);
+            } else if (event.buttons == kMiddleMouseButton &&
+                widget.launchId != null &&
+                !widget.dragging) {
+              _hideImmediately();
+              unawaited(_launchNewInstance());
+            }
           },
-          child: Semantics(
-            label: widget.name,
-            value: '${widget.windows.length}',
-            selected: active,
-            button: true,
-            child: SizedBox(
-              width: 48,
-              child: Stack(
-                alignment: Alignment.center,
-                clipBehavior: Clip.none,
-                children: [
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: active
-                          ? Stack(
-                              clipBehavior: Clip.none,
-                              children: [
-                                for (
-                                  var layer = instanceLayers - 1;
-                                  layer >= 0;
-                                  layer--
-                                )
-                                  Positioned.fill(
-                                    left: layer * _instanceHighlightOffset,
-                                    right: -layer * _instanceHighlightOffset,
-                                    child: _ActiveWindowSurface(
-                                      rear: layer > 0,
-                                    ),
-                                  ),
-                              ],
-                            )
-                          : const SizedBox.shrink(),
-                    ),
-                  ),
-                  Positioned.fill(
-                    child: Material(
-                      color: Colors.transparent,
-                      borderRadius: BorderRadius.circular(4),
-                      child: InkWell(
-                        focusNode: _focus,
-                        onFocusChange: (focused) =>
-                            focused ? _enter() : _leave(),
-                        onTap: _activate,
-                        onSecondaryTap: _openMenu,
-                        mouseCursor: services.linkCursor,
-                        borderRadius: BorderRadius.circular(4),
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: ExcludeSemantics(
-                            child: services.buildApplicationIcon(
-                              context,
-                              widget.appId,
-                            ),
-                          ),
-                        ),
+          onPointerUp: (_) {
+            if (_pressed) setState(() => _pressed = false);
+          },
+          onPointerCancel: (_) {
+            if (_pressed) setState(() => _pressed = false);
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => unawaited(_activate()),
+            onSecondaryTap: _openMenu,
+            child: Semantics(
+              label: widget.name,
+              value: '$runningCount',
+              selected: active,
+              button: true,
+              child: SizedBox.square(
+                dimension: 40,
+                child: AnimatedBuilder(
+                  animation: _attentionPulse,
+                  builder: (context, iconChild) {
+                    final Color surfaceColor;
+                    if (active || _menuShowing) {
+                      surfaceColor = _hovered
+                          ? palette.pillActiveHover
+                          : palette.pillActive;
+                    } else if (attention) {
+                      final alpha =
+                          0.16 +
+                          0.14 * _attentionPulse.value +
+                          (_hovered ? 0.08 : 0.0);
+                      surfaceColor = colors.performanceWarning.withValues(
+                        alpha: alpha.clamp(0.0, 1.0),
+                      );
+                    } else if (runningCount > 0) {
+                      surfaceColor = _hovered || _previewShowing
+                          ? palette.pillSubtleHover
+                          : palette.pillSubtle;
+                    } else if (_pressed || _launching) {
+                      surfaceColor = palette.pillPressed;
+                    } else if (_hovered) {
+                      surfaceColor = palette.pillHover;
+                    } else {
+                      surfaceColor = palette.pillIdle;
+                    }
+
+                    return AnimatedContainer(
+                      duration: duration,
+                      curve: Motion.standard,
+                      decoration: BoxDecoration(
+                        color: surfaceColor,
+                        borderRadius: tileRadius,
+                      ),
+                      child: iconChild,
+                    );
+                  },
+                  // 24x24 centered inside 40x40 (`padding: 8`) lands on exact
+                  // integer physical pixels on 100%, 125% (30px @ 10px),
+                  // 150% (36px @ 12px), 175% (42px @ 14px), and 200% (48px).
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: ExcludeSemantics(
+                      child: services.buildApplicationIcon(
+                        context,
+                        widget.appId,
                       ),
                     ),
                   ),
-                  if (widget.windows.isNotEmpty)
-                    Positioned(
-                      bottom: 0,
-                      child: IgnorePointer(
-                        child: AnimatedContainer(
-                          duration: _reduceMotion
-                              ? Duration.zero
-                              : const Duration(milliseconds: 160),
-                          width: active ? 22 : 6,
-                          height: 6,
-                          child: CustomPaint(
-                            painter: _InstanceStackPainter(
-                              count: instanceLayers,
-                              color: active
-                                  ? colors.primary
-                                  : colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
+                ),
               ),
             ),
           ),
         ),
       ),
     );
+
+    if (runningCount == 0) {
+      button = TaskbarTooltip(
+        message: widget.name,
+        monitorId: widget.monitorId,
+        enabled: !_menuShowing && !widget.dragging,
+        child: button,
+      );
+    }
+    return button;
   }
 
-  ({Rect anchor, Rect output}) _geometry(OverlayChildLayoutInfo layout) => (
-    anchor: MatrixUtils.transformRect(
-      layout.childPaintTransform,
-      Offset.zero & layout.childSize,
-    ),
-    output: (widget.monitorBounds ?? (Offset.zero & layout.overlaySize))
-        .intersect(Offset.zero & layout.overlaySize),
-  );
-
   Widget _buildMenu(BuildContext context, OverlayChildLayoutInfo layout) {
-    final geometry = _geometry(layout);
-    final width = math.min(244.0, math.max(0.0, geometry.output.width - 16));
-    final maxHeight = math.max(
-      0.0,
-      geometry.anchor.top - geometry.output.top - 16,
+    final geometry = _geometry(context, layout);
+    final dpr = taskbarDevicePixelRatio(context);
+    final width = taskbarSnapToPixel(
+      math.min(236.0, math.max(0.0, geometry.output.width - 16)),
+      dpr,
     );
-    if (width == 0 || maxHeight == 0) return const SizedBox.shrink();
-    final left = (geometry.anchor.center.dx - width / 2).clamp(
-      geometry.output.left + 8,
-      geometry.output.right - width - 8,
+    final maxHeight = taskbarSnapToPixel(
+      math.max(0.0, geometry.anchor.top - geometry.output.top - 16),
+      dpr,
     );
-    final chinese = Localizations.localeOf(context).languageCode == 'zh';
-    final colors = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(context.shellTheme.panelRadius);
-    return ShellInputRegion(
-      debugLabel: 'Taskbar application menu',
-      pointerPolicy: ShellPointerPolicy.fullScene,
-      keyboardPolicy: ShellKeyboardPolicy.capture,
-      child: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.escape): _closeMenu,
-        },
-        child: Focus(
-          autofocus: true,
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: (_) => _closeMenu(),
-                  child: const ColoredBox(color: Colors.transparent),
-                ),
-              ),
-              Positioned(
-                left: left.toDouble(),
-                bottom: layout.overlaySize.height - geometry.anchor.top + 8,
-                width: width,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: maxHeight),
-                  child: ShellBackdropBlur(
-                    blur: context.shellTheme.effectivePanelOpacity < 1,
-                    separateChild: true,
-                    borderRadius: radius,
-                    child: Material(
-                      color: context.shellTheme.panelColor(
-                        colors.surfaceContainer,
-                      ),
-                      surfaceTintColor: Colors.transparent,
-                      shape: RoundedRectangleBorder(
-                        side: BorderSide(color: colors.outlineVariant),
-                        borderRadius: radius,
-                      ),
-                      clipBehavior: Clip.antiAlias,
+    if (width <= 0 || maxHeight <= 0) return const SizedBox.shrink();
+    final left = taskbarSnapToPixel(
+      (geometry.anchor.center.dx - width / 2).clamp(
+        geometry.output.left + 8,
+        math.max(geometry.output.left + 8, geometry.output.right - width - 8),
+      ),
+      dpr,
+    );
+    final bottom = taskbarSnapToPixel(
+      layout.overlaySize.height - geometry.anchor.top + 8,
+      dpr,
+    );
+    final services = ShellServicesScope.of(context);
+    final strings = TaskbarStrings.of(context);
+    final theme = context.shellTheme;
+    final colors = theme.colors;
+    final windows = widget.windows;
+    final singleWindow = windows.length == 1 ? windows.single : null;
+
+    return Stack(
+      children: [
+        TaskbarOutsideDismissLayer(
+          active: _menuShowing,
+          debugLabel: 'Taskbar application menu',
+          controller: _dismissController,
+          onDismiss: _closeMenu,
+        ),
+        Positioned(
+          left: left,
+          bottom: bottom,
+          width: width,
+          child: ShellInputRegion(
+            debugLabel: 'Taskbar application menu',
+            active: _menuShowing,
+            pointerPolicy: ShellPointerPolicy.childBounds,
+            keyboardPolicy: _menuShowing
+                ? ShellKeyboardPolicy.capture
+                : ShellKeyboardPolicy.none,
+            child: Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: _dismissController.noteInsidePointerDown,
+              child: CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.escape): _closeMenu,
+                },
+                child: Focus(
+                  focusNode: _menuFocus,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: maxHeight),
+                    child: TaskbarGlassFlyout(
+                      animation: _overlayAnim,
                       child: SingleChildScrollView(
                         padding: const EdgeInsets.all(6),
                         child: Column(
@@ -710,162 +870,164 @@ class _WindowButtonState extends State<_WindowButton>
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-                              child: Text(
-                                widget.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelMedium
-                                    ?.copyWith(
-                                      color: taskbarForeground(context),
+                              padding: const EdgeInsets.fromLTRB(8, 5, 8, 6),
+                              child: Row(
+                                children: [
+                                  SizedBox.square(
+                                    dimension: 20,
+                                    child: ExcludeSemantics(
+                                      child: services.buildApplicationIcon(
+                                        context,
+                                        widget.appId,
+                                      ),
                                     ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      widget.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.text.base.copyWith(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  if (windows.length > 1) ...[
+                                    const SizedBox(width: 6),
+                                    DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: theme.accentPalette.subtle,
+                                        borderRadius: BorderRadius.circular(
+                                          999,
+                                        ),
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1.5,
+                                        ),
+                                        child: Text(
+                                          '${windows.length}',
+                                          style: theme.text.base.copyWith(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: theme.accent,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ),
-                            TextButton.icon(
-                              autofocus: true,
-                              style: TextButton.styleFrom(
-                                foregroundColor: taskbarForeground(context),
-                                alignment: Alignment.centerLeft,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
+                            const TaskbarMenuDivider(),
+                            if (widget.launchId != null)
+                              TaskbarMenuItem(
+                                autofocus: true,
+                                icon: windows.isEmpty
+                                    ? Icons.open_in_new_rounded
+                                    : Icons.add_box_rounded,
+                                label: windows.isEmpty
+                                    ? strings.openApp
+                                    : strings.newWindow,
+                                onPressed: () {
+                                  _closeMenu();
+                                  unawaited(_launchNewInstance());
+                                },
                               ),
-                              onPressed: widget.canPin
-                                  ? () {
-                                      _closeMenu();
-                                      unawaited(widget.onTogglePin());
+                            if (singleWindow != null) ...[
+                              TaskbarMenuItem(
+                                icon: singleWindow.maximized
+                                    ? Icons.filter_none_rounded
+                                    : Icons.crop_square_rounded,
+                                label: singleWindow.maximized
+                                    ? strings.restore
+                                    : strings.maximize,
+                                onPressed: () {
+                                  _closeMenu();
+                                  services.toggleMaximizeWindow(
+                                    singleWindow.id,
+                                  );
+                                },
+                              ),
+                              TaskbarMenuItem(
+                                icon: Icons.minimize_rounded,
+                                label: strings.minimize,
+                                enabled: !singleWindow.minimized,
+                                onPressed: () {
+                                  _closeMenu();
+                                  services.minimizeWindow(singleWindow.id);
+                                },
+                              ),
+                            ] else if (windows.length > 1) ...[
+                              TaskbarMenuItem(
+                                icon: Icons.minimize_rounded,
+                                label: strings.minimizeAll,
+                                enabled: windows.any((w) => !w.minimized),
+                                onPressed: () {
+                                  _closeMenu();
+                                  for (final w in windows) {
+                                    if (!w.minimized) {
+                                      services.minimizeWindow(w.id);
                                     }
-                                  : null,
-                              icon: Icon(
-                                widget.pinned
-                                    ? Icons.push_pin
-                                    : Icons.push_pin_outlined,
-                                size: 18,
+                                  }
+                                },
                               ),
-                              label: Text(
-                                chinese
-                                    ? (widget.pinned ? '从任务栏取消固定' : '固定到任务栏')
-                                    : (widget.pinned
-                                          ? 'Unpin from taskbar'
-                                          : 'Pin to taskbar'),
+                            ],
+                            if (widget.canPin)
+                              TaskbarMenuItem(
+                                autofocus: widget.launchId == null,
+                                icon: widget.pinned
+                                    ? Icons.push_pin_outlined
+                                    : Icons.push_pin_rounded,
+                                label: widget.pinned
+                                    ? strings.unpinFromTaskbar
+                                    : strings.pinToTaskbar,
+                                onPressed: () {
+                                  _closeMenu();
+                                  unawaited(widget.onTogglePin());
+                                },
                               ),
-                            ),
-                            if (!widget.canPin && widget.launchId == null)
-                              Padding(
-                                padding: const EdgeInsets.all(10),
-                                child: Text(
-                                  chinese ? '此窗口没有可用的启动项。' : 'No launcher entry is available for this window.',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
+                            if (windows.isNotEmpty) ...[
+                              const TaskbarMenuDivider(),
+                              TaskbarMenuItem(
+                                icon: Icons.close_rounded,
+                                label: windows.length == 1
+                                    ? strings.close
+                                    : strings.closeAll,
+                                destructive: true,
+                                onPressed: () {
+                                  _closeMenu();
+                                  for (final w in windows) {
+                                    services.closeWindow(w.id);
+                                  }
+                                },
                               ),
+                            ],
                             if (_launchError != null)
                               Padding(
-                                padding: const EdgeInsets.all(10),
+                                padding: const EdgeInsets.fromLTRB(
+                                  10,
+                                  6,
+                                  10,
+                                  4,
+                                ),
                                 child: Text(
                                   _launchError!,
-                                  style: TextStyle(color: colors.error),
+                                  style: theme.text.base.copyWith(
+                                    fontSize: 11.5,
+                                    color: colors.performanceBad,
+                                  ),
                                 ),
                               ),
                           ],
                         ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPreviews(BuildContext context, OverlayChildLayoutInfo layout) {
-    if (widget.windows.isEmpty || widget.dragging) {
-      _emphasis.clear();
-      return const SizedBox.shrink();
-    }
-    final geometry = _geometry(layout);
-    final available = math.max(0.0, geometry.output.width - 16);
-    final maxHeight = math.min(
-      216.0,
-      math.max(0.0, geometry.anchor.top - geometry.output.top - 16),
-    );
-    if (available == 0 || maxHeight == 0) {
-      _emphasis.clear();
-      return const SizedBox.shrink();
-    }
-    final sizes = [
-      for (final window in widget.windows)
-        _previewSize(window.previewSize, math.min(320.0, available), maxHeight),
-    ];
-    final height = sizes.map((size) => size.height).reduce(math.max);
-    final width = math.min(
-      available,
-      sizes.fold(0.0, (sum, size) => sum + size.width) + (sizes.length - 1) * 8,
-    );
-    final left = (geometry.anchor.center.dx - width / 2).clamp(
-      geometry.output.left + 8,
-      math.max(geometry.output.left + 8, geometry.output.right - 8 - width),
-    );
-    return Stack(
-      children: [
-        Positioned(
-          left: left.toDouble(),
-          top: geometry.anchor.top - height - 8,
-          width: width,
-          height: height + 8,
-          child: ShellInputRegion(
-            debugLabel: 'Taskbar window previews',
-            child: MouseRegion(
-              onEnter: (_) => _enter(),
-              onExit: (_) => _leave(),
-              child: CallbackShortcuts(
-                bindings: {
-                  const SingleActivator(LogicalKeyboardKey.escape): _hide,
-                },
-                child: AnimatedBuilder(
-                  animation: _animation,
-                  builder: (context, child) {
-                    final value = Curves.easeOutCubic.transform(
-                      _animation.value,
-                    );
-                    return Transform.translate(
-                      offset: Offset(0, 8 * (1 - value)),
-                      child: Transform.scale(
-                        scale: 0.97 + 0.03 * value,
-                        alignment: Alignment.bottomCenter,
-                        child: Opacity(opacity: value, child: child),
-                      ),
-                    );
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          for (final (i, window) in widget.windows.indexed) ...[
-                            if (i > 0) const SizedBox(width: 8),
-                            SizedBox(
-                              key: ValueKey(window.id),
-                              width: sizes[i].width,
-                              height: sizes[i].height,
-                              child: MouseRegion(
-                                onEnter: (_) => _emphasis.enter(window.id),
-                                onExit: (_) => _emphasis.leave(window.id),
-                                child: _Preview(
-                                  window: window,
-                                  onTap: () {
-                                    _hideImmediately();
-                                    _activateWindows([window]);
-                                  },
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
                       ),
                     ),
                   ),
@@ -877,139 +1039,128 @@ class _WindowButtonState extends State<_WindowButton>
       ],
     );
   }
-}
 
-class _Preview extends StatelessWidget {
-  const _Preview({required this.window, required this.onTap});
-  final ApplicationWindow window;
-  final VoidCallback onTap;
+  Widget _buildPreviews(BuildContext context, OverlayChildLayoutInfo layout) {
+    if (widget.windows.isEmpty || widget.dragging) {
+      _emphasis.clear();
+      return const SizedBox.shrink();
+    }
+    final geometry = _geometry(context, layout);
+    final dpr = taskbarDevicePixelRatio(context);
+    const outerPad = 8.0;
+    const cardGap = 8.0;
+    final available = math.max(0.0, geometry.output.width - 16);
+    final maxHeight = math.min(
+      224.0,
+      math.max(0.0, geometry.anchor.top - geometry.output.top - 16),
+    );
+    if (available <= 32 || maxHeight <= 80) {
+      _emphasis.clear();
+      return const SizedBox.shrink();
+    }
 
-  @override
-  Widget build(BuildContext context) {
+    final innerMaxWidth = math.min(288.0, available - outerPad * 2);
+    final innerMaxHeight = maxHeight - outerPad * 2;
+    final sizes = [
+      for (final window in widget.windows)
+        taskbarPreviewCardSize(
+          window.previewSize,
+          maxWidth: innerMaxWidth,
+          maxHeight: innerMaxHeight,
+        ),
+    ];
+    final contentHeight = sizes.map((s) => s.height).reduce(math.max);
+    final contentWidth =
+        sizes.fold(0.0, (sum, s) => sum + s.width) +
+        (sizes.length - 1) * cardGap;
+    final width = taskbarSnapToPixel(
+      math.min(available, contentWidth + outerPad * 2),
+      dpr,
+    );
+    final height = taskbarSnapToPixel(contentHeight + outerPad * 2, dpr);
+    final left = taskbarSnapToPixel(
+      (geometry.anchor.center.dx - width / 2).clamp(
+        geometry.output.left + 8,
+        math.max(geometry.output.left + 8, geometry.output.right - 8 - width),
+      ),
+      dpr,
+    );
+    final top = taskbarSnapToPixel(geometry.anchor.top - height - 8, dpr);
     final services = ShellServicesScope.of(context);
-    return Semantics(
-      label: window.title,
-      button: true,
-      selected: window.active,
-      child: Material(
-        color: const Color(0xff202020),
-        borderRadius: BorderRadius.circular(8),
-        clipBehavior: Clip.antiAlias,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            services.buildWindowPreview(context, window.id),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: DecoratedBox(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Colors.black87],
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 22, 10, 8),
-                  child: Text(
-                    window.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
+
+    return Stack(
+      children: [
+        TaskbarOutsideDismissLayer(
+          active: _previewShowing,
+          debugLabel: 'Taskbar window previews',
+          controller: _dismissController,
+          onDismiss: _hideImmediately,
+        ),
+        Positioned(
+          left: left,
+          top: top,
+          width: width,
+          height: height + 8,
+          child: ShellInputRegion(
+            debugLabel: 'Taskbar window previews',
+            active: _previewShowing,
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: _dismissController.noteInsidePointerDown,
+              child: MouseRegion(
+                onEnter: (_) => _enterPreview(),
+                onExit: (_) => _leavePreview(),
+                child: CallbackShortcuts(
+                  bindings: {
+                    const SingleActivator(LogicalKeyboardKey.escape):
+                        _hideAnimated,
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: TaskbarGlassFlyout(
+                      animation: _overlayAnim,
+                      baseRadius: 15,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.all(outerPad),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            for (final (i, window)
+                                in widget.windows.indexed) ...[
+                              if (i > 0) const SizedBox(width: cardGap),
+                              SizedBox(
+                                key: ValueKey(window.id),
+                                width: sizes[i].width,
+                                height: sizes[i].height,
+                                child: MouseRegion(
+                                  onEnter: (_) => _emphasis.enter(window.id),
+                                  onExit: (_) => _emphasis.leave(window.id),
+                                  child: TaskbarWindowPreviewCard(
+                                    window: window,
+                                    onActivate: () {
+                                      _hideImmediately();
+                                      _activateSingleWindow(window);
+                                    },
+                                    onClose: () {
+                                      _emphasis.leave(window.id);
+                                      services.closeWindow(window.id);
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
-            Material(
-              type: MaterialType.transparency,
-              child: InkWell(onTap: onTap, mouseCursor: services.linkCursor),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// Fit each card inside the preview budget without letterboxing its content.
-Size _previewSize(Size source, double maxWidth, double maxHeight) {
-  final ratio = !source.isEmpty && source.isFinite ? source.aspectRatio : 1.5;
-  final height = math.min(maxHeight, maxWidth / ratio);
-  return Size(height * ratio, height);
-}
-
-/// A small glass selection lens; the foreground icon is painted separately so
-/// it stays sharp. Opaque panel settings retain a solid selection fallback.
-class _ActiveWindowSurface extends StatelessWidget {
-  const _ActiveWindowSurface({this.rear = false});
-  final bool rear;
-
-  @override
-  Widget build(BuildContext context) {
-    final shell = context.shellTheme;
-    final colors = Theme.of(context).colorScheme;
-    const radius = BorderRadius.all(Radius.circular(4));
-    final translucent = shell.effectivePanelOpacity < 1;
-    Color tint(Color color) => rear
-        ? Color.alphaBlend(Colors.black.withValues(alpha: 0.14), color)
-        : color;
-    return ShellBackdropBlur(
-      blur: translucent,
-      strength: 0.55,
-      separateChild: true,
-      borderRadius: radius,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: radius,
-          color: translucent ? null : tint(colors.secondaryContainer),
-          gradient: translucent
-              ? LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    tint(
-                      Color.alphaBlend(
-                        Colors.white.withValues(alpha: 0.12),
-                        shell.accent.withValues(alpha: 0.12),
-                      ),
-                    ),
-                    tint(shell.accent.withValues(alpha: 0.08)),
-                  ],
-                )
-              : null,
-          border: Border.all(
-            color: shell.accent.withValues(alpha: translucent ? 0.35 : 0.25),
-            width: 1,
           ),
         ),
-        child: const SizedBox.expand(),
-      ),
+      ],
     );
   }
-}
-
-/// The front underline stays centered; at most one rear copy peeks out to the
-/// right, extending slightly farther than the rear glass highlight.
-class _InstanceStackPainter extends CustomPainter {
-  const _InstanceStackPainter({required this.count, required this.color});
-  final int count;
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final width = size.width;
-    for (var i = count - 1; i >= 0; i--) {
-      final rect = Rect.fromLTWH(i * _instanceUnderlineOffset, 0, width, 3);
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(rect, const Radius.circular(1.5)),
-        Paint()..color = color.withValues(alpha: color.a * (i == 0 ? 1 : 0.65)),
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(_InstanceStackPainter oldDelegate) =>
-      count != oldDelegate.count || color != oldDelegate.color;
 }

@@ -251,11 +251,17 @@ class NetworkManagerService implements NetworkBackend {
         .asObjectPathArray()
         .take(_maxDevices)
         .toList(growable: false);
+    final wiredDevices = <String, Map<String, DBusValue>>{};
     final devices = (await _mapInBatches(devicePaths, _readBatchSize, (
       path,
     ) async {
       final device = await _tryGetAll(path.value, _deviceInterface);
-      if (_uint32(device, 'DeviceType') != 2) {
+      final deviceType = _uint32(device, 'DeviceType');
+      if (deviceType == 1) {
+        wiredDevices[path.value] = {...device};
+        return null;
+      }
+      if (deviceType != 2) {
         return null;
       }
       final wireless = await _tryGetAll(path.value, _wirelessInterface);
@@ -282,6 +288,7 @@ class NetworkManagerService implements NetworkBackend {
       manager: {...manager},
       permissions: permissions,
       devices: devices,
+      wiredDevices: wiredDevices,
       accessPoints: accessPoints,
       savedConnections: savedConnections,
     );
@@ -332,7 +339,7 @@ class NetworkManagerService implements NetworkBackend {
         target = objects?.manager;
         references = const {'Devices', 'AllDevices'};
       case _deviceInterface:
-        target = objects?.device(path)?.device;
+        target = objects?.device(path)?.device ?? objects?.wiredDevices[path];
         references = const {'DeviceType'};
       case _wirelessInterface:
         target = objects?.device(path)?.wireless;
@@ -366,14 +373,26 @@ class NetworkManagerService implements NetworkBackend {
     final permissions = objects.permissions;
     final wirelessEnabled = _boolean(rootProperties, 'WirelessEnabled');
     final hardwareEnabled = _boolean(rootProperties, 'WirelessHardwareEnabled');
+    final wiredConnected = objects.wiredDevices.values.any(
+      (device) => _uint32(device, 'State') == 100,
+    );
     final wifiDevices = _sortedWifiDevices(objects.devices);
     if (wifiDevices.isEmpty) {
+      final connectivity = _uint32(rootProperties, 'Connectivity');
+      final wiredStatus = switch (connectivity) {
+        4 => NetworkConnectivityStatus.online,
+        3 => NetworkConnectivityStatus.limited,
+        2 => NetworkConnectivityStatus.captivePortal,
+        _ => NetworkConnectivityStatus.local,
+      };
       return NetworkSnapshot(
         serviceAvailable: true,
         wifiDeviceAvailable: false,
         wirelessHardwareEnabled: hardwareEnabled,
         wirelessEnabled: wirelessEnabled,
-        status: NetworkConnectivityStatus.unavailable,
+        status: wiredConnected
+            ? wiredStatus
+            : NetworkConnectivityStatus.unavailable,
         networks: const <WifiNetwork>[],
         activeNetworkPath: null,
         devicePath: null,
@@ -381,6 +400,7 @@ class NetworkManagerService implements NetworkBackend {
         radioPermission: permissions.radio,
         controlPermission: permissions.control,
         modifyPermission: permissions.modify,
+        wiredConnected: wiredConnected,
       );
     }
 
@@ -453,6 +473,7 @@ class NetworkManagerService implements NetworkBackend {
       radioPermission: permissions.radio,
       controlPermission: permissions.control,
       modifyPermission: permissions.modify,
+      wiredConnected: wiredConnected,
     );
   }
 
@@ -936,6 +957,7 @@ class _NetworkObjects {
     required this.manager,
     required this.permissions,
     required this.devices,
+    required this.wiredDevices,
     required this.accessPoints,
     required this.savedConnections,
   });
@@ -943,6 +965,7 @@ class _NetworkObjects {
   final Map<String, DBusValue> manager;
   final _NetworkPermissions permissions;
   final List<_WifiDeviceObjects> devices;
+  final Map<String, Map<String, DBusValue>> wiredDevices;
   final Map<String, Map<String, DBusValue>> accessPoints;
   final List<SavedWifiConnectionInfo> savedConnections;
 

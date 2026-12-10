@@ -2,96 +2,87 @@ import 'dart:io';
 
 import 'package:denial_taskbar/src/taskbar_actions.dart';
 
+void check(Object? actual, Object? expected, String context) {
+  if (actual != expected) {
+    throw StateError('$context: $actual != $expected');
+  }
+}
+
 void main() {
-  List<String> clicks({required bool tiled, required bool initiallyMinimized}) {
+  // Stacking mode: clicking an active, visible window minimizes it; clicking
+  // an inactive or minimized window activates and restores it.
+  check(
+    shouldMinimizeTaskbarWindow(active: true, tiled: false, minimized: false),
+    true,
+    'Active stacking window should minimize on click',
+  );
+  check(
+    shouldMinimizeTaskbarWindow(active: false, tiled: false, minimized: false),
+    false,
+    'Unfocused stacking window should focus on click',
+  );
+  check(
+    shouldMinimizeTaskbarWindow(active: false, tiled: false, minimized: true),
+    false,
+    'Minimized stacking window should restore on click',
+  );
+  check(
+    shouldMinimizeTaskbarWindow(
+      active: true,
+      tiled: false,
+      minimized: false,
+      desktopVisible: true,
+    ),
+    false,
+    'Clicking during Show Desktop must reveal windows',
+  );
+
+  // Tiled mode: unfocused tiled windows must activate (NOT minimize), while
+  // active tiled windows minimize cleanly.
+  check(
+    shouldMinimizeTaskbarWindow(active: false, tiled: true, minimized: false),
+    false,
+    'Unfocused tiled window must focus instead of minimizing on click',
+  );
+  check(
+    shouldMinimizeTaskbarWindow(active: true, tiled: true, minimized: false),
+    true,
+    'Active tiled window should minimize on click',
+  );
+
+  List<String> tiledClicks({required bool initiallyMinimized}) {
     var minimized = initiallyMinimized;
     return List.generate(3, (_) {
       final minimize = shouldMinimizeTaskbarWindow(
-        tiled: tiled,
+        active: !minimized,
+        tiled: true,
         minimized: minimized,
       );
-      // Model the compositor publishing the result before the next click.
       minimized = minimize;
       return minimize ? 'minimize' : 'activate';
     });
   }
 
-  for (final scenario in [
-    (
+  check(
+    tiledClicks(initiallyMinimized: false).join(','),
+    'minimize,activate,minimize',
+    'Tiled visible repeated clicks',
+  );
+  check(
+    tiledClicks(initiallyMinimized: true).join(','),
+    'activate,minimize,activate',
+    'Tiled minimized repeated clicks',
+  );
+  check(
+    shouldMinimizeTaskbarWindow(
+      active: true,
       tiled: true,
-      initiallyMinimized: false,
-      expected: 'minimize,activate,minimize',
+      minimized: false,
+      desktopVisible: true,
     ),
-    (
-      tiled: true,
-      initiallyMinimized: true,
-      expected: 'activate,minimize,activate',
-    ),
-    (
-      tiled: false,
-      initiallyMinimized: false,
-      expected: 'activate,activate,activate',
-    ),
-    (
-      tiled: false,
-      initiallyMinimized: true,
-      expected: 'activate,activate,activate',
-    ),
-  ]) {
-    if (clicks(
-          tiled: scenario.tiled,
-          initiallyMinimized: scenario.initiallyMinimized,
-        ).join(',') !=
-        scenario.expected) {
-      throw StateError('Unexpected repeated-click behavior: $scenario');
-    }
-  }
-  if (shouldMinimizeTaskbarWindow(
-    tiled: true,
-    minimized: false,
-    desktopVisible: true,
-  )) {
-    throw StateError(
-      'Clicking a hidden tile during Show Desktop must reveal it.',
-    );
-  }
-  // A mixed group hides its remaining visible windows; an entirely minimized
-  // group restores, so repeated clicks can always bring the app back.
-  for (final group in [
-    (minimized: [false, true], expected: true),
-    (minimized: [true, true], expected: false),
-  ]) {
-    if (shouldMinimizeTaskbarWindow(
-          tiled: true,
-          minimized: group.minimized.every((value) => value),
-        ) !=
-        group.expected) {
-      throw StateError('Wrong grouped-window click behavior: $group');
-    }
-  }
-  const batterySteps = {
-    -1: 0,
-    0: 0,
-    14: 0,
-    15: 1,
-    29: 1,
-    30: 2,
-    44: 2,
-    45: 3,
-    59: 3,
-    60: 4,
-    74: 4,
-    75: 5,
-    89: 5,
-    90: 6,
-    99: 6,
-    100: 7,
-    101: 7,
-  };
-  for (final entry in batterySteps.entries) {
-    if (taskbarBatteryBars(entry.key) != entry.value) {
-      throw StateError('Wrong battery icon at ${entry.key}%');
-    }
-  }
-  stdout.writeln('Taskbar window toggles and battery level checks passed.');
+    false,
+    'Tiled window during Show Desktop must reveal',
+  );
+
+  stdout.writeln('Taskbar window toggle checks passed.');
 }

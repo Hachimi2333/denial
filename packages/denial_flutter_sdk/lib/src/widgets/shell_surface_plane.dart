@@ -86,8 +86,12 @@ class ShellSurfacePlane extends StatelessWidget {
                     clipBehavior: Clip.none,
                     children: [
                       Positioned.fromRect(
-                        rect: entry.placement.bounds.shift(
-                          -entry.environment.output.logicalRect.topLeft,
+                        rect: _snapSurfaceBounds(
+                          entry.placement.bounds.shift(
+                            -entry.environment.output.logicalRect.topLeft,
+                          ),
+                          entry.environment.output.scale,
+                          enabled: entry.environment.shellScale == 1.0,
                         ),
                         child: ShellInputClip(
                           bounds:
@@ -108,6 +112,20 @@ class ShellSurfacePlane extends StatelessWidget {
           ),
     ],
   );
+}
+
+Rect _snapSurfaceBounds(Rect bounds, double scale, {required bool enabled}) {
+  if (!enabled || !bounds.isFinite || !scale.isFinite || scale <= 0.0) {
+    return bounds;
+  }
+  double snap(double value) => (value * scale).roundToDouble() / scale;
+  final snapped = Rect.fromLTRB(
+    snap(bounds.left),
+    snap(bounds.top),
+    snap(bounds.right),
+    snap(bounds.bottom),
+  );
+  return snapped.isEmpty ? bounds : snapped;
 }
 
 /// Where the shell is drawn at a scale of its own, an overlay of the

@@ -22,22 +22,98 @@ class TaskbarPreferencesController extends AsyncNotifier<TaskbarPreferences> {
   Future<void> updatePins(
     List<PinnedApplication> Function(List<PinnedApplication>) update,
   ) {
+    List<PinnedApplication>? optimisticSnapshot;
+    if (state.hasValue) {
+      final current = state.requireValue;
+      final nextPins = List<PinnedApplication>.unmodifiable(
+        update(current.pinned),
+      );
+      optimisticSnapshot = nextPins;
+      state = AsyncData(
+        TaskbarPreferences(
+          leftAligned: current.leftAligned,
+          showBatteryPercentage: current.showBatteryPercentage,
+          pinned: nextPins,
+          inlineTrayKeys: current.inlineTrayKeys,
+          overflowTrayKeys: current.overflowTrayKeys,
+        ),
+      );
+    }
     final operation = _writes.then((_) async {
       if (!ref.mounted) return;
       final current = state.requireValue;
-      final snapshot = List<PinnedApplication>.unmodifiable(
-        update(current.pinned),
-      );
+      final snapshot =
+          optimisticSnapshot ??
+          List<PinnedApplication>.unmodifiable(update(current.pinned));
       await _store.writePins(snapshot);
-      if (!ref.mounted) return;
+      if (!ref.mounted || optimisticSnapshot != null) return;
+      final latest = state.value ?? current;
       state = AsyncData(
         TaskbarPreferences(
-          leftAligned: state.value?.leftAligned ?? false,
+          leftAligned: latest.leftAligned,
+          showBatteryPercentage: latest.showBatteryPercentage,
           pinned: snapshot,
+          inlineTrayKeys: latest.inlineTrayKeys,
+          overflowTrayKeys: latest.overflowTrayKeys,
         ),
       );
     });
-    // A failed write is reported to the invoking UI but must not poison later saves.
+    _writes = operation.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return operation;
+  }
+
+  Future<void> updateTrayLayout({
+    required List<String> inlineKeys,
+    required List<String> overflowKeys,
+  }) {
+    final nextInline = List<String>.unmodifiable(inlineKeys);
+    final nextOverflow = List<String>.unmodifiable(overflowKeys);
+    if (state.hasValue) {
+      final current = state.requireValue;
+      state = AsyncData(
+        TaskbarPreferences(
+          leftAligned: current.leftAligned,
+          showBatteryPercentage: current.showBatteryPercentage,
+          pinned: current.pinned,
+          inlineTrayKeys: nextInline,
+          overflowTrayKeys: nextOverflow,
+        ),
+      );
+    }
+    final operation = _writes.then((_) async {
+      if (!ref.mounted) return;
+      await _store.writeTrayLayout(
+        inlineKeys: nextInline,
+        overflowKeys: nextOverflow,
+      );
+    });
+    _writes = operation.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return operation;
+  }
+
+  Future<void> setShowBatteryPercentage(bool show) {
+    if (state.hasValue) {
+      final current = state.requireValue;
+      state = AsyncData(
+        TaskbarPreferences(
+          leftAligned: current.leftAligned,
+          showBatteryPercentage: show,
+          pinned: current.pinned,
+          inlineTrayKeys: current.inlineTrayKeys,
+          overflowTrayKeys: current.overflowTrayKeys,
+        ),
+      );
+    }
+    final operation = _writes.then((_) async {
+      if (!ref.mounted) return;
+      await _store.writeShowBatteryPercentage(show);
+    });
     _writes = operation.then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},

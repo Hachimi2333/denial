@@ -297,6 +297,7 @@ class DesktopScene extends ConsumerStatefulWidget {
     required this.onOpenSettings,
     required this.onOpenPowerSettings,
     required this.onToggleLauncher,
+    required this.onToggleOverview,
     required this.onCancelPanelClose,
     required this.onSchedulePanelClose,
     required this.onPanelOpened,
@@ -336,6 +337,7 @@ class DesktopScene extends ConsumerStatefulWidget {
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenPowerSettings;
   final VoidCallback onToggleLauncher;
+  final ValueChanged<int?> onToggleOverview;
   final VoidCallback onCancelPanelClose;
   final VoidCallback onSchedulePanelClose;
   final VoidCallback onPanelOpened;
@@ -893,8 +895,10 @@ class _DesktopSceneState extends ConsumerState<DesktopScene> {
     );
     final nextSurfaceServices = DesktopShellServices(
       ref: ref,
+      onOpenSettings: onOpenSettings,
       onOpenPowerSettings: onOpenPowerSettings,
       onToggleLauncher: widget.onToggleLauncher,
+      onToggleOverview: widget.onToggleOverview,
       onOpenDashboard: onOpenDashboard,
       onToggleDashboard: widget.onToggleDashboard,
     );

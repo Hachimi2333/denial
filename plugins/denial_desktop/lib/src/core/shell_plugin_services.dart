@@ -1,7 +1,9 @@
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 
+import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/services.dart';
 import 'package:denial_sdk/system.dart';
 import 'package:flutter/widgets.dart';
@@ -59,6 +61,15 @@ final _workspacesEnabled = Provider.autoDispose(
       (settings) => settings.layout.workspacesEnabled,
     ),
   ),
+);
+final _launcherOpen = Provider.autoDispose(
+  (ref) => ref.watch(desktopWorkspaceProvider.select((s) => s.launcherOpen)),
+);
+final _overviewOpen = Provider.autoDispose(
+  (ref) => ref.watch(desktopWorkspaceProvider.select((s) => s.overviewActive)),
+);
+final _dashboardOpen = Provider.autoDispose(
+  (ref) => ref.watch(desktopWorkspaceProvider.select((s) => s.dashboardOpen)),
 );
 final _trayVisible = Provider.autoDispose(
   (ref) => ref.watch(systemTrayProvider.select((items) => items.isNotEmpty)),
@@ -143,6 +154,7 @@ final _windows = Provider.autoDispose.family<List<ApplicationWindow>, int>((
               shell.deskForegroundObjectId == window.objectId &&
               !window.minimized,
           minimized: window.minimized,
+          maximized: desktop.placements[window.objectId]?.maximized ?? false,
           tiled: tiled,
           previewSize: window.presentationCoordinateRect.size,
           wantsAttention: window.wantsAttention,
@@ -155,14 +167,18 @@ final _windows = Provider.autoDispose.family<List<ApplicationWindow>, int>((
 final class DesktopShellServices implements ShellServices {
   const DesktopShellServices({
     required this.ref,
+    required this.onOpenSettings,
     required this.onOpenPowerSettings,
     required this.onToggleLauncher,
+    required this.onToggleOverview,
     required this.onOpenDashboard,
     required this.onToggleDashboard,
   });
   final WidgetRef ref;
+  final VoidCallback onOpenSettings;
   final VoidCallback onOpenPowerSettings;
   final VoidCallback onToggleLauncher;
+  final ValueChanged<int?> onToggleOverview;
   final VoidCallback onOpenDashboard;
   final VoidCallback onToggleDashboard;
 
@@ -172,16 +188,20 @@ final class DesktopShellServices implements ShellServices {
   bool operator ==(Object other) =>
       other is DesktopShellServices &&
       identical(ref, other.ref) &&
+      onOpenSettings == other.onOpenSettings &&
       onOpenPowerSettings == other.onOpenPowerSettings &&
       onToggleLauncher == other.onToggleLauncher &&
+      onToggleOverview == other.onToggleOverview &&
       onOpenDashboard == other.onOpenDashboard &&
       onToggleDashboard == other.onToggleDashboard;
 
   @override
   int get hashCode => Object.hash(
     ref,
+    onOpenSettings,
     onOpenPowerSettings,
     onToggleLauncher,
+    onToggleOverview,
     onOpenDashboard,
     onToggleDashboard,
   );
@@ -259,12 +279,52 @@ final class DesktopShellServices implements ShellServices {
   }
 
   @override
+  void closeWindow(int id) {
+    ref.read(windowEmphasisProvider.notifier).clear();
+    for (final window in ref.read(referenceShellProvider).desk.openAppWindows) {
+      if (window.objectId != id) continue;
+      ref.read(denialBridgeProvider).closeWindow(window);
+      return;
+    }
+  }
+
+  @override
+  void toggleMaximizeWindow(int id) {
+    ref.read(windowEmphasisProvider.notifier).clear();
+    ref.read(desktopVisibleProvider.notifier).restore();
+    final maximized =
+        ref.read(desktopWorkspaceProvider).placements[id]?.maximized ?? false;
+    for (final window in ref.read(referenceShellProvider).desk.openAppWindows) {
+      if (window.objectId != id) continue;
+      unawaited(
+        ref.read(denialBridgeProvider).placeWindow(
+          window,
+          maximized
+              ? const DenialWindowPlace.restore()
+              : const DenialWindowPlace.maximized(),
+        ),
+      );
+      return;
+    }
+  }
+
+  @override
   void toggleLauncher() => onToggleLauncher();
+  @override
+  ProviderListenable<bool> get launcherOpen => _launcherOpen;
+  @override
+  void toggleOverview({int? monitorId}) => onToggleOverview(monitorId);
+  @override
+  ProviderListenable<bool> get overviewOpen => _overviewOpen;
 
   @override
   void openDashboard() => onOpenDashboard();
   @override
   void toggleDashboard() => onToggleDashboard();
+  @override
+  ProviderListenable<bool> get dashboardOpen => _dashboardOpen;
+  @override
+  void openSettings() => onOpenSettings();
   @override
   void toggleDesktop() => ref.read(desktopVisibleProvider.notifier).toggle();
   @override
@@ -327,6 +387,8 @@ final class DesktopShellServices implements ShellServices {
   ProviderListenable<bool> get workspacesEnabled => _workspacesEnabled;
   @override
   ProviderListenable<bool> get trayVisible => _trayVisible;
+  @override
+  ProviderListenable<bool> get trayMenuOpen => systemTrayMenuOpenProvider;
   @override
   ProviderListenable<List<String>> get trayItemIds => _trayItemIds;
   @override

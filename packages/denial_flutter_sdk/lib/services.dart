@@ -28,6 +28,7 @@ class ApplicationWindow {
     required this.title,
     required this.active,
     required this.minimized,
+    this.maximized = false,
     this.tiled = false,
     this.previewSize = Size.zero,
     this.wantsAttention = false,
@@ -37,6 +38,9 @@ class ApplicationWindow {
   final String title;
   final bool active;
   final bool minimized;
+
+  /// Whether the window currently fills its work area in maximized state.
+  final bool maximized;
 
   /// The app asked for the user and the window has not had the focus since.
   final bool wantsAttention;
@@ -87,6 +91,12 @@ abstract interface class ShellWindowServices {
   /// Minimizes through the compositor, including removal from the tile layout.
   void minimizeWindow(int id);
 
+  /// Requests semantic close for the window through the compositor.
+  void closeWindow(int id);
+
+  /// Toggles between maximized and restored free placement through the compositor.
+  void toggleMaximizeWindow(int id);
+
   /// Live client content, fitted without resizing the window or forwarding input.
   /// Unavailable content uses an icon; the host owns the underlying textures.
   Widget buildWindowPreview(BuildContext context, int windowId);
@@ -112,10 +122,15 @@ abstract interface class ShellDesktopServices {
   void toggleDesktop();
   ProviderListenable<bool> get desktopVisible;
   void toggleLauncher();
+  ProviderListenable<bool> get launcherOpen;
+  void toggleOverview({int? monitorId});
+  ProviderListenable<bool> get overviewOpen;
 
   /// Opens the host's dashboard, including from touch-only desktop controls.
   void openDashboard();
   void toggleDashboard();
+  ProviderListenable<bool> get dashboardOpen;
+  void openSettings();
   void openPowerSettings();
 }
 
@@ -179,6 +194,7 @@ abstract interface class ShellPresentationServices {
 /// StatusNotifier identities and the host's menu/input renderer.
 abstract interface class ShellTrayServices {
   ProviderListenable<bool> get trayVisible;
+  ProviderListenable<bool> get trayMenuOpen;
   ProviderListenable<List<String>> get trayItemIds;
 
   /// Null renders all items; a subset renders these IDs in order, ignoring

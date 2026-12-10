@@ -456,6 +456,9 @@ class _StatusNotifierDbusBackend {
     if (properties.remove('AttentionIconPixmap') case final rawPixmap?) {
       _attentionPixmaps[registration.id] = _bestPixmap(rawPixmap);
     }
+    if (properties.remove('ToolTip') case final rawToolTip?) {
+      properties['ToolTip'] = DBusString(_toolTipTitle(rawToolTip));
+    }
     final status = _status(_string(properties['Status']));
     final attention = status == SystemTrayStatus.needsAttention;
     var pixmap = attention
@@ -473,8 +476,11 @@ class _StatusNotifierDbusBackend {
     }
     final itemId = _boundedText(_string(properties['Id']), 256);
     final rawTitle = _boundedText(_string(properties['Title']), 256);
+    final toolTipTitle = _boundedText(_string(properties['ToolTip']), 256);
     final title = rawTitle.isNotEmpty
         ? rawTitle
+        : toolTipTitle.isNotEmpty
+        ? toolTipTitle
         : itemId.isNotEmpty
         ? itemId
         : registration.busName;
@@ -490,6 +496,8 @@ class _StatusNotifierDbusBackend {
       menuAvailable: menuPath != null && menuPath != '/',
       primaryOpensMenu: _boolean(properties['ItemIsMenu']),
       menuPath: menuPath ?? '',
+      itemId: itemId,
+      toolTipTitle: toolTipTitle,
     );
     _emit();
   }

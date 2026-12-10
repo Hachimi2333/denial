@@ -354,6 +354,7 @@ class DesktopWindowFrame extends ConsumerWidget {
       pixelGridOrigin: pixelGridOrigin,
       enabled: !transformed,
       alignSize: true,
+      snapFarEdges: placement.maximized && !transformed,
     );
     DesktopWindowRenderTelemetry.recordWindowBuild(
       windowId: window.objectId,
@@ -368,6 +369,8 @@ class DesktopWindowFrame extends ConsumerWidget {
         : duration;
     final drawnMargins = placement.drawnFrameMargins(transformed: transformed);
     final drawsServerFrame = drawnMargins != EdgeInsets.zero;
+    final drawsWindowShadow =
+        drawsServerFrame && (!placement.maximized || transformed);
     // A plugin's frame replaces the desktop's border and rounded corners; the
     // shadow stays the desktop's.
     final pluginFrame = drawsServerFrame
@@ -424,6 +427,7 @@ class DesktopWindowFrame extends ConsumerWidget {
         pixelGridOrigin: pixelGridOrigin,
       ),
       alignSizeToDevicePixels: true,
+      snapFarEdgesToDevicePixels: placement.maximized && !transformed,
       globalClipRect: outputClip,
       child: DesktopWorkspaceWindowTransition(
         placement: placement,
@@ -493,7 +497,7 @@ class DesktopWindowFrame extends ConsumerWidget {
                         windowOpacity: windowOpacity,
                       ),
                       child: DesktopWindowRepaintBoundary(
-                        outset: drawsServerFrame
+                        outset: drawsWindowShadow
                             ? DesktopWindowShadowPainter.shadowOutset
                             : 0,
                         child: DesktopOverviewPreviewInteraction(
@@ -558,6 +562,7 @@ class DesktopWindowFrame extends ConsumerWidget {
                               }
                               return DesktopWindowFrameLayers(
                                 drawFrame: false,
+                                drawShadow: drawsWindowShadow,
                                 windowId: window.objectId,
                                 devicePixelRatio: devicePixelRatio,
                                 frameMargins: placement.frameMargins,
@@ -810,6 +815,7 @@ class DesktopAnimatedWindowPosition extends ConsumerStatefulWidget {
     this.pixelGridOrigin = Offset.zero,
     this.liveTranslationAnchor,
     this.alignSizeToDevicePixels = false,
+    this.snapFarEdgesToDevicePixels = false,
     this.globalClipRect,
     this.separateSurfaceOpacity = false,
     required this.child,
@@ -836,6 +842,7 @@ class DesktopAnimatedWindowPosition extends ConsumerStatefulWidget {
   /// passes the same value, so all of it lands on the same pixels.
   final Offset? liveTranslationAnchor;
   final bool alignSizeToDevicePixels;
+  final bool snapFarEdgesToDevicePixels;
   final Rect? globalClipRect;
   final bool separateSurfaceOpacity;
   final Widget child;
@@ -961,6 +968,7 @@ class _DesktopAnimatedWindowPositionState
             !widget.desktopWidget &&
             !widget.offscreenMinimized,
         alignSize: widget.alignSizeToDevicePixels,
+        snapFarEdges: widget.snapFarEdgesToDevicePixels,
       );
       if (layoutRect != null) {
         layoutRect = desktopPixelAlignedWindowFrame(

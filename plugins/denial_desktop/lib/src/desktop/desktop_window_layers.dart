@@ -142,6 +142,12 @@ List<Widget> buildDesktopWindowLayers({
       pixelGridOrigin: outputPixelGrid?.logicalRect.topLeft ?? Offset.zero,
       enabled: !overview && !departing && !switching && !minimizedIdle,
       alignSize: true,
+      snapFarEdges:
+          placement.maximized &&
+          !overview &&
+          !departing &&
+          !switching &&
+          !minimizedIdle,
     );
     final visible =
         departing ||

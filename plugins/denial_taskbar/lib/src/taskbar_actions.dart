@@ -1,18 +1,11 @@
-/// Shared click policy for app buttons and grouped-window previews.
+/// Shared click policy for single-window app buttons and preview cards.
+///
+/// Clicking an already active, visible window minimizes it in both stacking and
+/// tiled layouts. Clicking an unfocused or minimized window (or any window
+/// while Show Desktop is active) activates and restores it.
 bool shouldMinimizeTaskbarWindow({
+  required bool active,
   required bool tiled,
   required bool minimized,
   bool desktopVisible = false,
-}) => tiled && !minimized && !desktopVisible;
-
-/// Maps charge levels to the Material battery icon steps.
-int taskbarBatteryBars(int capacity) => switch (capacity.clamp(0, 100)) {
-  < 15 => 0,
-  < 30 => 1,
-  < 45 => 2,
-  < 60 => 3,
-  < 75 => 4,
-  < 90 => 5,
-  < 100 => 6,
-  _ => 7,
-};
+}) => !minimized && !desktopVisible && active;

@@ -1095,6 +1095,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
             onOpenSettings: _openSettings,
             onOpenPowerSettings: _openPowerSettings,
             onToggleLauncher: _toggleLauncher,
+            onToggleOverview: _toggleOverview,
             onCancelPanelClose: _cancelPanelClose,
             onSchedulePanelClose: _schedulePanelClose,
             onPanelOpened: _panelHoverController.openingCompleted,
@@ -1125,8 +1126,10 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
       ],
       services: DesktopShellServices(
         ref: ref,
+        onOpenSettings: _openSettings,
         onOpenPowerSettings: _openPowerSettings,
         onToggleLauncher: _toggleLauncher,
+        onToggleOverview: _toggleOverview,
         onOpenDashboard: _openDashboard,
         onToggleDashboard: _toggleDashboard,
       ),

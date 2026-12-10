@@ -170,6 +170,7 @@ const Set<String> _knownItemProperties = <String>{
   'IconThemePath',
   'Menu',
   'ItemIsMenu',
+  'ToolTip',
 };
 
 const Map<String, Set<String>> _itemSignalProperties = <String, Set<String>>{
@@ -178,4 +179,5 @@ const Map<String, Set<String>> _itemSignalProperties = <String, Set<String>>{
   'NewIcon': <String>{'IconName', 'IconPixmap'},
   'NewAttentionIcon': <String>{'AttentionIconName', 'AttentionIconPixmap'},
   'NewIconThemePath': <String>{'IconThemePath'},
+  'NewToolTip': <String>{'ToolTip'},
 };

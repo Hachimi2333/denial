@@ -108,6 +108,26 @@ String _boundedText(String value, int maxLength) {
       : normalized.substring(0, maxLength);
 }
 
+String _toolTipTitle(DBusValue? value) {
+  if (value == null) return '';
+  try {
+    if (value is DBusString) {
+      return _boundedText(value.value, 256);
+    }
+    final fields = value.asStruct();
+    if (fields.length >= 3) {
+      final title = _boundedText(_string(fields[2]), 256);
+      if (title.isNotEmpty) return title;
+    }
+    if (fields.length >= 4) {
+      return _boundedText(_string(fields[3]), 256);
+    }
+  } on Object {
+    return '';
+  }
+  return '';
+}
+
 SystemTrayStatus _status(String value) => switch (value.toLowerCase()) {
   'passive' => SystemTrayStatus.passive,
   'needsattention' => SystemTrayStatus.needsAttention,

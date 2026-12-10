@@ -56,6 +56,14 @@ export 'src/state/display_brightness.dart'
 export 'src/state/display_brightness_model.dart' show DisplayBrightnessState;
 export 'src/state/display_layout.dart'
     show DisplayLayoutController, ShellEdgeReservation, displayLayoutProvider;
+export 'src/state/fcitx5.dart'
+    show
+        Fcitx5Controller,
+        Fcitx5InputMethod,
+        Fcitx5Snapshot,
+        Fcitx5State,
+        fcitx5Provider,
+        isFcitx5SystemTrayItem;
 export 'src/state/fingerprint_scene.dart'
     show FingerprintScene, FingerprintSceneController, fingerprintSceneProvider;
 export 'src/state/input_device_capabilities.dart'

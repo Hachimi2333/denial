@@ -79,6 +79,8 @@ class SystemTrayItem {
     required this.menuAvailable,
     required this.primaryOpensMenu,
     this.menuPath = '',
+    this.itemId = '',
+    this.toolTipTitle = '',
   });
 
   final String id;
@@ -91,6 +93,8 @@ class SystemTrayItem {
   final bool menuAvailable;
   final bool primaryOpensMenu;
   final String menuPath;
+  final String itemId;
+  final String toolTipTitle;
 
   @override
   bool operator ==(Object other) {
@@ -104,7 +108,9 @@ class SystemTrayItem {
         other.iconPixmap == iconPixmap &&
         other.menuAvailable == menuAvailable &&
         other.primaryOpensMenu == primaryOpensMenu &&
-        other.menuPath == menuPath;
+        other.menuPath == menuPath &&
+        other.itemId == itemId &&
+        other.toolTipTitle == toolTipTitle;
   }
 
   @override
@@ -119,6 +125,8 @@ class SystemTrayItem {
     menuAvailable,
     primaryOpensMenu,
     menuPath,
+    itemId,
+    toolTipTitle,
   );
 }
 

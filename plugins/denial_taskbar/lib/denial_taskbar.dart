@@ -10,11 +10,17 @@ import 'src/taskbar.dart';
 @Provides(ShellSurface)
 final class TaskbarPlugin implements ShellSurface {
   const TaskbarPlugin();
-  static const thickness = 52.0;
+  static const thickness = 48.0;
+
   @override
   String get id => 'denial_taskbar.panel';
+
+  /// Painted above normal application windows and panel edge triggers so
+  /// floating windows slide underneath the taskbar while true fullscreen apps
+  /// hide it cleanly via [place].
   @override
-  ShellSurfaceLayer get layer => ShellSurfaceLayer.desktopControls;
+  ShellSurfaceLayer get layer => ShellSurfaceLayer.aboveWindows;
+
   @override
   ShellSurfacePlacement? place(ShellSurfaceEnvironment environment) {
     final layout = environment.settings.layout;
@@ -37,28 +43,11 @@ final class TaskbarPlugin implements ShellSurface {
     );
   }
 
-  // The desktop rebuilds its surfaces whenever any environment field changes,
-  // such as an overview toggle. The taskbar depends only on its output,
-  // services, and icon alignment, so an unchanged tuple returns the same widget
-  // and Flutter skips the whole taskbar subtree.
-  static final _taskbars = <int, WindowsTaskbar>{};
-
   @override
   Widget build(BuildContext context, {required ShellSurfaceContext surface}) {
-    final monitorId = surface.environment.output.monitorId;
-    final leftAligned =
-        surface.environment.settings.layout.taskbarIconAlignment ==
-        TaskbarIconAlignment.left;
-    final taskbar = _taskbars[monitorId];
-    if (taskbar != null &&
-        identical(taskbar.services, surface.services) &&
-        taskbar.leftAligned == leftAligned) {
-      return taskbar;
-    }
-    return _taskbars[monitorId] = WindowsTaskbar(
-      monitorId: monitorId,
+    return WindowsTaskbar(
+      environment: surface.environment,
       services: surface.services,
-      leftAligned: leftAligned,
     );
   }
 }
@@ -66,6 +55,7 @@ final class TaskbarPlugin implements ShellSurface {
 @Provides(ShellWorkArea)
 final class TaskbarWorkArea implements ShellWorkArea {
   const TaskbarWorkArea();
+
   @override
   ShellWorkAreaReservation? reserve(ShellLayoutSettings settings) =>
       ShellWorkAreaReservation(

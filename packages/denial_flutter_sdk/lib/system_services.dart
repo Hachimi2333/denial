@@ -57,6 +57,13 @@ export 'src/services/desktop_power_modes_service.dart'
         DesktopPowerModesService,
         DesktopPowerModesSnapshot,
         desktopPowerModesServiceProvider;
+export 'src/services/fcitx5_service.dart'
+    show
+        Fcitx5InputMethod,
+        Fcitx5Service,
+        Fcitx5Snapshot,
+        fcitx5ServiceProvider,
+        isFcitx5SystemTrayItem;
 export 'src/services/gpu_usage_service.dart' show gpuUsageServiceProvider;
 export 'src/services/haptics_service.dart'
     show HapticsService, hapticsServiceProvider;

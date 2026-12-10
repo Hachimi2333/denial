@@ -223,6 +223,7 @@ class NetworkSnapshot {
     required this.radioPermission,
     required this.controlPermission,
     required this.modifyPermission,
+    this.wiredConnected = false,
   }) : networks = List<WifiNetwork>.unmodifiable(networks);
 
   const NetworkSnapshot.unavailable()
@@ -237,7 +238,8 @@ class NetworkSnapshot {
       lastScan = -1,
       radioPermission = NetworkPermission.unknown,
       controlPermission = NetworkPermission.unknown,
-      modifyPermission = NetworkPermission.unknown;
+      modifyPermission = NetworkPermission.unknown,
+      wiredConnected = false;
 
   final bool serviceAvailable;
   final bool wifiDeviceAvailable;
@@ -251,6 +253,7 @@ class NetworkSnapshot {
   final NetworkPermission radioPermission;
   final NetworkPermission controlPermission;
   final NetworkPermission modifyPermission;
+  final bool wiredConnected;
 
   WifiNetwork? get connectedNetwork {
     for (final network in networks) {
@@ -276,7 +279,8 @@ class NetworkSnapshot {
           other.lastScan == lastScan &&
           other.radioPermission == radioPermission &&
           other.controlPermission == controlPermission &&
-          other.modifyPermission == modifyPermission;
+          other.modifyPermission == modifyPermission &&
+          other.wiredConnected == wiredConnected;
 
   @override
   int get hashCode => Object.hash(
@@ -292,6 +296,7 @@ class NetworkSnapshot {
     radioPermission,
     controlPermission,
     modifyPermission,
+    wiredConnected,
   );
 }
 

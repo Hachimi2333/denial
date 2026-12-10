@@ -367,6 +367,12 @@ build_shell() {
 
   info "Assembling Flutter shell (dart_shell) with prebuilt engine kit..."
   mkdir -p -- "$BUNDLE_ASSEMBLY" "$BUNDLE/data" "$BUNDLE/lib"
+  # Flutter's BundleLinuxAssets target omits {BUILD_DIR}/app.dill from its
+  # release-mode inputs, leaving tree-shaken MaterialIcons-Regular.otf stale
+  # across incremental builds whenever new Icons.* codepoints are added.
+  rm -f -- \
+    "$ROOT"/dart_shell/.dart_tool/flutter_build/*/release_bundle_*_assets.stamp \
+    "$BUNDLE_ASSEMBLY/flutter_assets/fonts/MaterialIcons-Regular.otf"
   (
     cd -- "$ROOT/dart_shell"
     "$kit_flutter" pub get

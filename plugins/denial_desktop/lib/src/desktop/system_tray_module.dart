@@ -164,6 +164,10 @@ void dismissOpenSystemTrayMenu(WidgetRef ref) {
   ref.read(_systemTrayMenuSessionProvider.notifier).dismiss();
 }
 
+final systemTrayMenuOpenProvider = Provider.autoDispose<bool>(
+  (ref) => ref.watch(_systemTrayMenuSessionProvider) != null,
+);
+
 class _SystemTrayMenuSession {
   const _SystemTrayMenuSession({required this.owner, required this.dismiss});
 
